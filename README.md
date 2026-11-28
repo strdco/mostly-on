@@ -4,7 +4,7 @@ SQL Server backup and log shipping for people who don't have SQL Server Agent or
 
 <img src="docs/images/overview.png" width="2764" height="1664" alt="The Overview screen">
 
-SQL Server Express Edition has no SQL Server Agent, and for anything less than Enterprise Edition, you won't have any kind of out-of-the-box high availability. Mostly-On is a small orchestrator, running in its own container, that takes care of:
+SQL Server Express Edition has no SQL Server Agent, and for anything less than Enterprise Edition, you won't have any kind of real out-of-the-box high availability. Mostly-On tries to partially solve this problem. It's a small orchestrator with a user-friendly web interface, running in its own container, that takes care of:
 
 - **Backing up** your databases on a schedule (FULL, DIFF and LOG), with checksums, to a shared backup folder. That includes the system databases (master, model, msdb) and databases in SIMPLE recovery, so one tool covers every database.
 - **Log shipping** to one or more secondary servers, keeping an up-to-date copy of the database.
