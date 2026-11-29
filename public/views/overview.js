@@ -1,4 +1,4 @@
-import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip } from '../dom.js';
+import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip, formatTime } from '../dom.js';
 import { get, post } from '../api.js';
 import { activeAlertsCallout } from './alerts.js';
 import { stopManagingBlocker, stopManagingDialog } from './database.js';
@@ -292,13 +292,33 @@ const DISK_HELP =
     'Little free space is left where the files of this database are. When a volume is full, the database cannot grow, so changes to it fail, and restores on a secondary stop. ' +
     `${SPACE_RULE} Every volume is listed on its server's page.`;
 
+/** The "dropped" chip's tooltip: what happens to a database gone from a server that manages its databases automatically. */
+function droppedHelp(d) {
+    const srv = d.primary?.server_name ?? 'its server';
+    const secondaries = d.replicas.filter((r) => r.role === 'secondary').map((r) => r.server_name);
+    const what = d.primary?.live ? `was dropped on ${srv}, and the database with that name there now is a new one` : `is gone from ${srv}`;
+    return (
+        `${d.name} ${what}. ${srv} manages its databases automatically, so this was most likely done on purpose: Mostly-On takes no backups of it and raises no alerts for it. ` +
+        `If it is not back by ${formatTime(d.pending_drop_at).slice(0, 16)} (restored from its backups, say), Mostly-On stops managing it` +
+        `${secondaries.length ? ` and drops its secondary copies (on ${secondaries.join(', ')})` : ''}. Its backup files are kept until retention removes them.`
+    );
+}
+
 /**
  * Overall health of one database row: 'ok' | 'warn' | 'err', with the reasons
- * in words (colour is never the only signal). servers (/api/servers): for the
- * free space where its files are. When that is the only problem, the label says
- * "disk space" instead of "warning" or "error".
+ * in words (colour is never the only signal), and help for a label that needs
+ * explaining. servers (/api/servers): for the free space where its files are.
+ * When that is the only problem, the label says "disk space" instead of
+ * "warning" or "error".
  */
 export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
+    // Gone from a server that manages its databases automatically: no alerts, no backups, and
+    // nothing else about it matters any more. Until Mostly-On stops managing it, it says so.
+    if (d.pending_drop_at) {
+        const left = Math.round((new Date(d.pending_drop_at).getTime() - Date.now()) / 1000);
+        const where = d.primary?.live ? `dropped and created again on ${d.primary.server_name}` : `gone from ${d.primary?.server_name}`;
+        return { kind: 'warn', label: 'dropped', help: droppedHelp(d), reasons: [`${where}: no longer managed ${left > 0 ? `in ${formatDuration(left)}` : 'shortly'}`] };
+    }
     const reasons = [];
     let level = 0;
     let onlyDisk = true;
@@ -309,6 +329,8 @@ export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
     };
     if (!d.primary) flag(2, 'no primary');
     else if (d.primary.live && (d.primary.live.state !== 'ONLINE' || d.primary.live.isInStandby)) flag(2, `primary is ${stateText(d.primary.live, 'primary')}`);
+    // Its server answers, but the database is not there (dropped or renamed). Not during a failover or reinitialize.
+    else if (!d.primary.live && d.primary.reachable && !d.busy.includes('exclusive')) flag(2, `not found on ${d.primary.server_name}`);
     // A log-shipped database out of FULL recovery gets no log backups (an alert says what to do).
     if (!d.backup_only && d.recovery_model && d.recovery_model !== 'FULL') flag(d.recovery_model === 'SIMPLE' ? 2 : 1, `in ${d.recovery_model} recovery: no log backups`);
     for (const r of d.replicas) {
@@ -344,8 +366,8 @@ export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
             flag(v.level === 'err' ? 2 : 1, `on ${r.server_name}, ${v.mount} has ${spaceShort(v)}`, { disk: true });
         }
     }
-    const label = level && onlyDisk ? 'disk space' : ['healthy', 'warning', 'error'][level];
-    return { kind: ['ok', 'warn', 'err'][level], label, reasons };
+    const disk = level && onlyDisk;
+    return { kind: ['ok', 'warn', 'err'][level], label: disk ? 'disk space' : ['healthy', 'warning', 'error'][level], help: disk ? DISK_HELP : null, reasons };
 }
 
 // How a database is managed, in words, for the manage control's accessible name.
@@ -439,7 +461,7 @@ export function overviewView() {
                             // Backups and restores show as icons in their own columns; only the rest needs a line here.
                             const other = busyWithoutIcon(d);
                             return [
-                                x.label === 'disk space' ? tipBadge(x.label, x.kind, DISK_HELP) : badge(x.label, x.kind),
+                                x.help ? tipBadge(x.label, x.kind, x.help) : badge(x.label, x.kind),
                                 x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null,
                                 other.length ? h('p.running', `Running: ${busyText(other, d.replicas)}`) : null,
                             ];

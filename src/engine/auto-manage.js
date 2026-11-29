@@ -40,9 +40,17 @@ const failedManage = new Map(); // "serverId:name" -> ms of the last failure
 const running = new Set(); // server ids with a pass under way
 let unsubscribe = null;
 
+const dropAfterMs = () => (TEST_SECONDS ?? settings.get('auto_manage.drop_after_minutes') * 60) * 1000;
+
 /** True while a database is gone from its server and about to stop being managed (no alerts, no backups meanwhile). */
 export function pendingDrop(databaseId) {
     return missing.has(databaseId);
+}
+
+/** When Mostly-On stops managing a database that is gone from its server (ms), or null while it is not gone. */
+export function pendingDropAt(databaseId) {
+    const m = missing.get(databaseId);
+    return m ? m.since + dropAfterMs() : null;
 }
 
 /**
@@ -138,7 +146,7 @@ export async function runPass(serverId, { now = Date.now() } = {}) {
             missingSince: before,
             now,
             settleMs: TEST_SECONDS ? TEST_SECONDS * 1000 : SETTLE_MS,
-            dropAfterMs: (TEST_SECONDS ?? settings.get('auto_manage.drop_after_minutes') * 60) * 1000,
+            dropAfterMs: dropAfterMs(),
         });
 
         // Gone, and back again.
