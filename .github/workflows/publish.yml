@@ -3,13 +3,17 @@
 #   Push to main -> :edge
 #
 #   Actions > Publish image > Run workflow, with a version:
-#     sets the version in package.json, commits it to main and tags it
-#     (v0.2.0), publishes :0.2.0, :0.2, :latest and :edge, and creates a
-#     GitHub release.
+#     tags main with it (v0.2.0), publishes :0.2.0, :0.2, :latest and :edge,
+#     and creates a GitHub release.
 #
 # The version box takes a number (0.2.0, or 0.3.0-beta.1 for a pre-release,
 # which does not move :latest or :0.3) or patch / minor / major to bump the
-# current version.
+# newest release.
+#
+# The tag is the version: a release commits nothing, so main never gets
+# commits that development lacks. package.json in the repository only holds a
+# placeholder; the image gets the real version when it is built (an :edge
+# image gets one like 0.1.2-3-g60d394e: three commits after v0.1.2).
 name: Publish image
 
 on:
@@ -41,7 +45,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm test
 
-  # Releases only: set the version, commit, tag and push.
+  # Releases only: work out the version, tag main with it and push the tag.
   version:
     if: github.event_name == 'workflow_dispatch'
     needs: test
@@ -61,11 +65,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          fetch-depth: 0 # the tags, to find the newest release
       - uses: actions/setup-node@v7
         with:
           node-version: 26
       - id: bump
-        name: Set the version
+        name: Work out the version
         env:
           INPUT: ${{ inputs.version }}
         run: |
@@ -74,6 +79,11 @@ jobs:
             echo "::error::'$INPUT' is not a version. Use a number such as 0.2.0, or patch, minor or major."
             exit 1
           fi
+          # The newest release tag is the current version (a pre-release sorts before its release).
+          current=$(git -c versionsort.suffix=- tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
+          current="${current#v}"
+          # npm works out patch / minor / major; package.json is only changed on this runner.
+          npm pkg set version="${current:-0.0.0}"
           npm version "$INPUT" --no-git-tag-version --allow-same-version --ignore-scripts
           version=$(node -p "require('./package.json').version")
           tag="v$version"
@@ -88,16 +98,14 @@ jobs:
             echo "tag=$tag"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
-      - name: Commit, tag and push
+      - name: Tag and push
         env:
           TAG: ${{ steps.bump.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json
-          git diff --cached --quiet || git commit -m "Release $TAG [skip ci]"
           git tag -a "$TAG" -m "Release $TAG"
-          git push --atomic origin HEAD:main "$TAG"
+          git push origin "refs/tags/$TAG"
 
   publish:
     needs: [test, version]
@@ -111,6 +119,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.tag || github.sha }}
+          fetch-depth: 0 # the tags, for the version of an :edge image
+      - id: version
+        name: Version of the image
+        env:
+          RELEASE: ${{ needs.version.outputs.version }}
+        run: |
+          if [[ -n "$RELEASE" ]]; then
+            version="$RELEASE"
+          else
+            # :edge: the newest release before this commit, the commits since, and this one (0.1.2-3-g60d394e).
+            version=$(git describe --tags --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-g$(git rev-parse --short HEAD)")
+            version="${version#v}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -135,6 +157,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ steps.version.outputs.version }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
