@@ -18,9 +18,15 @@ import { isBackupOnly, dbLabel, SYSTEM_DATABASE_IDS } from './backup-rules.js';
 
 const FOREIGN_SCAN_MS = 60_000;
 const LOOKBACK_MS = 3 * 86400_000;
+const UNMANAGED_SCAN_MS = 5 * 60_000;
 let unsubscribe = null;
 let timer = null;
 let scanning = false;
+
+// The newest backups of the databases Mostly-On does not manage, from msdb
+// (whichever tool took them), for the Overview's "Not managed" list.
+const unmanagedLatest = new Map(); // serverId -> { checkedAt, byName: Map<name, { FULL?, DIFF?, LOG? }> }
+const unmanagedTried = new Map(); // serverId -> last attempt (ms), failed ones too, so a failing server is not asked every minute
 
 /** Updates the list of manageable databases on a server from its latest health check. */
 export function syncFromHealth(serverId) {
@@ -38,7 +44,55 @@ export function syncFromHealth(serverId) {
             events.add('info', 'discovery', `Database ${d.name} on ${server.name} is in ${d.recoveryModel} recovery: it can be managed for backups only (no secondaries)`, { serverId });
         }
     }
-    if (added.length) publish('discovery.changed', { serverId });
+    if (added.length) {
+        publish('discovery.changed', { serverId });
+        // Their backup history at once, not at the next scan.
+        scanUnmanagedBackups(serverId).catch((err) => log.warn('Reading the backup history failed', { server: server?.name, err }));
+    }
+}
+
+/**
+ * Reads the newest backups of the databases not managed on a server from its msdb:
+ * only those of each database as it is now (its family_guid in the latest health check).
+ */
+export async function scanUnmanagedBackups(serverId) {
+    unmanagedTried.set(serverId, Date.now());
+    const sets = await inspect.latestBackups(serverId);
+    const h = health.getHealth(serverId);
+    if (!h?.ok) return;
+    const familyOf = new Map(h.databases.map((d) => [d.name, d.familyGuid]));
+    const managed = databases.namesManagedOn(serverId);
+    const byName = new Map();
+    for (const b of sets) {
+        if (managed.has(b.name) || !b.familyGuid || familyOf.get(b.name) !== b.familyGuid) continue;
+        if (!byName.has(b.name)) byName.set(b.name, {});
+        byName.get(b.name)[b.type] = { backup_finish: b.backup_finish, device: b.device };
+    }
+    const prev = unmanagedLatest.get(serverId);
+    unmanagedLatest.set(serverId, { checkedAt: new Date().toISOString(), byName });
+    if (!prev || JSON.stringify([...prev.byName]) !== JSON.stringify([...byName])) publish('discovery.changed', { serverId });
+}
+
+/**
+ * The newest backups of an unmanaged database: { checkedAt, latest: { FULL?, DIFF?, LOG? } },
+ * or null while unknown (msdb not read since the database was first seen at `seenAt`).
+ */
+export function unmanagedBackups(serverId, name, seenAt = null) {
+    const e = unmanagedLatest.get(serverId);
+    if (!e || (seenAt && e.checkedAt < seenAt)) return null;
+    return { checkedAt: e.checkedAt, latest: e.byName.get(name) ?? {} };
+}
+
+export async function scanAllUnmanaged() {
+    for (const s of serversRepo.list()) {
+        if (!s.enabled || !health.getHealth(s.id)?.ok) continue;
+        if (Date.now() - (unmanagedTried.get(s.id) ?? 0) < UNMANAGED_SCAN_MS) continue;
+        try {
+            await scanUnmanagedBackups(s.id);
+        } catch (err) {
+            log.warn('Reading the backup history failed', { server: s.name, err });
+        }
+    }
 }
 
 /**
@@ -173,6 +227,7 @@ export function start() {
     for (const s of serversRepo.list()) syncFromHealth(s.id);
     const loop = async () => {
         await scanAllForeign();
+        await scanAllUnmanaged();
         timer = setTimeout(loop, FOREIGN_SCAN_MS);
         timer.unref?.();
     };

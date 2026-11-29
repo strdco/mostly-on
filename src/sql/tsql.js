@@ -160,6 +160,40 @@ WHERE bs.database_name=@db
   AND bs.backup_finish_date>=DATEADD(minute, DATEDIFF(minute, SYSUTCDATETIME(), SYSDATETIME()), @since_utc)
 ORDER BY bs.backup_set_id;`;
 
+// The newest FULL, DIFF and LOG backup of each database on the server, taken
+// by any tool (for databases Mostly-On does not manage), per family_guid: msdb
+// keeps the history of dropped databases with the same name, and the caller
+// keeps the database as it is now (the family_guid of the health check; not
+// joined here, as reading sys.database_recovery_status is slow). A backup to
+// the NUL device only empties the log: nothing can be restored from it, so it
+// does not count.
+export const LATEST_BACKUPS = `
+WITH newest AS (
+    SELECT bs.database_name,
+           bs.family_guid,
+           bs.type,
+           bs.backup_finish_date,
+           bs.media_set_id,
+           ROW_NUMBER() OVER (PARTITION BY bs.database_name, bs.family_guid, bs.type ORDER BY bs.backup_finish_date DESC, bs.backup_set_id DESC) AS rn
+    FROM msdb.dbo.backupset AS bs
+    WHERE bs.type IN ('D', 'I', 'L')
+      AND bs.backup_finish_date IS NOT NULL
+      AND NOT EXISTS (
+          SELECT NULL
+          FROM msdb.dbo.backupmediafamily AS nul
+          WHERE nul.media_set_id=bs.media_set_id
+            AND UPPER(nul.physical_device_name) IN (N'NUL', N'NUL:')))
+
+SELECT n.database_name,
+       CONVERT(char(36), n.family_guid) AS family_guid,
+       n.type,
+       ${utc('n.backup_finish_date')} AS backup_finish,
+       bmf.physical_device_name
+FROM newest AS n
+LEFT JOIN msdb.dbo.backupmediafamily AS bmf ON bmf.media_set_id=n.media_set_id AND bmf.family_sequence_number=1 AND bmf.mirror=0
+WHERE n.rn=1
+ORDER BY n.database_name, n.type;`;
+
 // --- shipping and restore ---------------------------------------------------
 
 // Live restore state of one database on a secondary. redo_start_lsn is the

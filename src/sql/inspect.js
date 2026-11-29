@@ -235,6 +235,21 @@ export async function headerOnly(serverId, sqlPath) {
     }));
 }
 
+/**
+ * The newest backup of each type of every database on a server, by any tool, per
+ * family_guid (also of dropped databases): [{ name, familyGuid, type, backup_finish, device }].
+ */
+export async function latestBackups(serverId) {
+    const r = await query(serverId, Q.LATEST_BACKUPS);
+    return r.recordset.map((row) => ({
+        name: row.database_name,
+        familyGuid: guid(row.family_guid),
+        type: TYPE_MAP[row.type],
+        backup_finish: row.backup_finish ? new Date(row.backup_finish).toISOString() : null,
+        device: row.physical_device_name ?? null,
+    }));
+}
+
 /** One entry per backup set (multi-file sets are merged; devices listed). */
 export async function backupsetsSince(serverId, dbName, familyGuid, sinceUtc) {
     const r = await query(serverId, Q.BACKUPSETS_SINCE, {

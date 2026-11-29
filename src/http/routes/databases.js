@@ -16,7 +16,7 @@ import { lagOf } from '../../engine/restore-loop.js';
 import { restoringNow } from '../../engine/restore.js';
 import { canResume, canResolve } from '../../engine/ops/index.js';
 import { evaluateSoon } from '../../notify/alerts.js';
-import { syncFromHealth } from '../../engine/discovery.js';
+import { syncFromHealth, unmanagedBackups } from '../../engine/discovery.js';
 import { manageDatabase } from '../../engine/manage.js';
 import { publish } from '../../bus.js';
 import { dbFolder } from '../../paths.js';
@@ -160,7 +160,13 @@ export function databaseRoutes(router) {
         return s;
     });
 
-    router.get('/api/discovered', async (ctx) => databases.discovered({ includeDismissed: ctx.query.include_dismissed === '1' }));
+    // With each database's newest backups from msdb (any tool took them); backups_checked_at null: not read yet.
+    router.get('/api/discovered', async (ctx) =>
+        databases.discovered({ includeDismissed: ctx.query.include_dismissed === '1' }).map((d) => {
+            const b = unmanagedBackups(d.server_id, d.name, d.first_seen_at);
+            return { ...d, latest: b?.latest ?? {}, backups_checked_at: b?.checkedAt ?? null, read_only: !!health.dbState(d.server_id, d.name)?.isReadOnly };
+        }),
+    );
 
     router.post('/api/discovered/dismiss', async (ctx) => {
         const serverId = idParam(ctx.body?.server_id, 'server_id');

@@ -4,6 +4,7 @@ import { activeAlertsCallout } from './alerts.js';
 import { stopManagingBlocker, stopManagingDialog } from './database.js';
 import { lagLimits, delayText, restoresPaused } from './lag.js';
 import { describeSchedule } from './schedule.js';
+import { unmanagedHealth, unmanagedNotApplicable, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
 
 // As in engine/backup-rules.js (the dashboard does not import engine code).
 const ONLY_FULL_MASTER = 'Mostly-On takes only full backups of master, and of databases in SIMPLE or BULK_LOGGED recovery.';
@@ -243,6 +244,31 @@ export function lastBackupBadge(d, type) {
     return ageBadge(at, expectedMinutes(s));
 }
 
+/**
+ * An unmanaged database's "Last FULL/DIFF/LOG" cell, from msdb (any tool took it), without
+ * colour: there is no schedule to measure it against (its Health chip says when backups are missing).
+ */
+function unmanagedBackupBadge(d, type) {
+    if (!d.backups_checked_at) return null; // msdb not read yet
+    const b = d.latest[type];
+    const why = unmanagedNotApplicable(d, type);
+    if (!b) return why ? tipBadge('n/a', '', why) : badge('never');
+    return tipBadge(ago(b.backup_finish), '', [`${type} backup taken `, timeTag(b.backup_finish), b.device ? [', to ', h('code', b.device)] : null, '.']);
+}
+
+/** What an unmanaged database's backup chip means, and what to do about it. */
+function unmanagedHelp(d, x) {
+    const history = `SQL Server's backup history on ${d.server_name}`;
+    if (x.label === 'no log backups') {
+        return (
+            `${d.name} is in FULL recovery, so its log file keeps growing until a log backup is taken, and ${history} shows no log backups from the last ${RECENT_LOG_HOURS} hours. ` +
+            'Configure tool that manages it to take log backups too, switch it to SIMPLE recovery, or set Mostly-On to back it up.'
+        );
+    }
+    const none = x.kind === 'err' ? 'shows no backup of it at all' : `shows no full or differential backup of it from the last ${RECENT_BACKUP_DAYS} days`;
+    return `Mostly-On does not manage ${d.name}, and ${history} ${none}, from any tool. If another tool should back it up, check that tool; or configure Mostly-On to manage it.`;
+}
+
 export function expectedMinutes(schedule) {
     if (!schedule?.enabled) return null;
     if (schedule.kind === 'interval') return schedule.interval_minutes;
@@ -356,7 +382,7 @@ export function overviewView() {
             return groups.get(key);
         };
         for (const d of dbs) groupFor(d.primary?.server_id ?? null, d.primary?.server_name).managed.push({ managed: true, ...d, server_name: d.server_name ?? d.primary?.server_name });
-        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d });
+        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d, backupHealth: unmanagedHealth(d) });
         // System databases after the others.
         const order = (a, b) => Number(!!a.system) - Number(!!b.system) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
         const sorted = [...groups.values()].sort((a, b) => (a.id == null ? -1 : b.id == null ? 1 : (a.name ?? '').localeCompare(b.name ?? '', undefined, { sensitivity: 'base' })));
@@ -366,13 +392,22 @@ export function overviewView() {
                 caption: 'Databases',
                 groups: sorted.map((g) => ({ header: groupHeader(g), rows: g.managed.sort(order), more: notManaged(g, g.unmanaged.sort(order)) })),
                 empty: 'No databases found on your servers yet. Register a server (Servers page).',
-                rowClass: (d) => (!d.managed ? 'row-unmanaged' : health.get(d.id).kind !== 'ok' ? `row-${health.get(d.id).kind}` : null),
+                rowClass: (d) =>
+                    !d.managed
+                        ? ['row-unmanaged', d.backupHealth && `row-${d.backupHealth.kind}`].filter(Boolean).join(' ')
+                        : health.get(d.id).kind !== 'ok'
+                          ? `row-${health.get(d.id).kind}`
+                          : null,
                 columns: [
                     { label: 'Database', header: true, cell: nameCell },
                     {
                         label: 'Health',
                         cell: (d) => {
-                            if (!d.managed) return null;
+                            if (!d.managed) {
+                                // Only when backups are missing: Mostly-On does not look after it, so it is never "healthy".
+                                const x = d.backupHealth;
+                                return x ? [tipBadge(x.label, x.kind, unmanagedHelp(d, x)), x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null] : null;
+                            }
                             const x = health.get(d.id);
                             // Backups and restores show as icons in their own columns; only the rest needs a line here.
                             const other = busyWithoutIcon(d);
@@ -412,7 +447,7 @@ export function overviewView() {
                     ...['FULL', 'DIFF', 'LOG'].map((t) => ({
                         label: `Last ${t}`,
                         className: 'col-age',
-                        cell: (d) => (d.managed ? withActivity(lastBackupBadge(d, t), d.busy.includes(t.toLowerCase()) && 'backup', `A ${t} backup is running now`) : null),
+                        cell: (d) => (d.managed ? withActivity(lastBackupBadge(d, t), d.busy.includes(t.toLowerCase()) && 'backup', `A ${t} backup is running now`) : unmanagedBackupBadge(d, t)),
                     })),
                 ],
             }),
@@ -438,12 +473,19 @@ export function overviewView() {
         return [name, problem ? [' ', problem] : null, auto ? [' ', auto] : null];
     }
 
-    /** The databases found on a server that Mostly-On does not manage: rows of their own, hidden until shown, with their names in the toggle. */
+    /**
+     * The databases found on a server that Mostly-On does not manage: rows of their own, hidden until shown,
+     * with their names in the toggle, and how many need backups (the list starts closed).
+     */
     function notManaged(g, list) {
         const names = list.map((d) => d.name);
         const shown = names.length > 6 ? `${names.slice(0, 6).join(', ')}, …` : names.join(', ');
+        const flagged = list.filter((d) => d.backupHealth);
+        const need = flagged.length
+            ? [' ', badge(`${flagged.length} ${flagged.length === 1 ? 'needs' : 'need'} backups`, flagged.some((d) => d.backupHealth.kind === 'err') ? 'err' : 'warn')]
+            : null;
         return {
-            summary: [`Not managed (${list.length})`, h('span.names', `: ${shown}`)],
+            summary: [`Not managed (${list.length})`, h('span.names', `: ${shown}`), need],
             rows: list,
             open: openLists.has(g.key),
             onToggle: (open) => (open ? openLists.add(g.key) : openLists.delete(g.key)),
