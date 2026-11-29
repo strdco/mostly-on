@@ -9,7 +9,10 @@ import { publish } from '../bus.js';
 import { log } from '../log.js';
 import { MIN_MAJOR, isSupported, versionName } from '../sqlversion.js';
 
-const state = new Map(); // serverId -> { ok, checkedAt, error, info, databases, warnings }
+const state = new Map(); // serverId -> { ok, checkedAt, error, info, databases, warnings, setup, volumes, volumesAt }
+// Free space on the data and log volumes changes slowly, and the limits leave room, so a health
+// check reads it only this often (and right after Mostly-On starts or the server is reachable again).
+const VOLUMES_MS = 15 * 60_000;
 let timer = null;
 let running = false;
 
@@ -52,10 +55,21 @@ export async function checkServer(serverId) {
         if (!setup.ready) {
             warnings.push(`Mostly-On cannot back up or restore here yet: ${setup.problems.join(' ')} Download the setup script below and run it on this server as a sysadmin.`);
         }
-        result = { ok: true, checkedAt, error: null, info, databases: dbs, warnings, setup };
+        // Free space where the database files are. A login without VIEW SERVER STATE yet (before the
+        // setup script) cannot read it: unknown (null), and the server is still reachable.
+        let volumes = prev?.volumes ?? null;
+        let volumesAt = prev?.volumesAt ?? null;
+        if (!volumesAt || Date.now() - new Date(volumesAt).getTime() >= VOLUMES_MS) {
+            volumes = await inspect.volumes(serverId).catch((err) => {
+                log.debug('Could not read free disk space', { server: server.name, err });
+                return null;
+            });
+            volumesAt = checkedAt;
+        }
+        result = { ok: true, checkedAt, error: null, info, databases: dbs, warnings, setup, volumes, volumesAt };
         serversRepo.recordHealth(serverId, { ok: true, ...info });
     } catch (err) {
-        result = { ok: false, checkedAt, error: sqlErrorText(err), info: prev?.info || null, databases: [], warnings: [], setup: prev?.setup ?? null };
+        result = { ok: false, checkedAt, error: sqlErrorText(err), info: prev?.info || null, databases: [], warnings: [], setup: prev?.setup ?? null, volumes: null, volumesAt: null };
         serversRepo.recordHealth(serverId, { ok: false, error: result.error });
     }
     state.set(serverId, result);

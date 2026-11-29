@@ -5,6 +5,7 @@
 //   present for confirmMs        -> active, "new" notice
 //   active, notice not delivered -> "new" notice again (retry)
 //   active, reminder interval up -> "reminder" notice
+//   active, warning became error -> "new" notice again (at once)
 //   absent for resolveMs         -> resolved, "resolved" notice (only if the
 //                                   "new" notice had been delivered); kinds in
 //                                   instantKinds resolve at once (a person
@@ -45,7 +46,9 @@ export function decide({ conditions, rows, memo, now, reminderMs, confirmMs, res
                 writes.push({ ...row, message: c.message, severity: c.severity, kind: c.kind, database_id: c.databaseId ?? null, server_id: c.serverId ?? null });
             }
             const last = ms(row.last_notified_at);
-            if (last === null) notices.push(notice('new', c, row.first_seen_at));
+            // Worse than when it was raised (a warning that became an error): say so now, not at the next reminder.
+            const worse = row.severity !== 'error' && c.severity === 'error';
+            if (last === null || worse) notices.push(notice('new', c, row.first_seen_at));
             else if (reminderMs > 0 && now - last >= reminderMs) notices.push(notice('reminder', c, row.first_seen_at));
             continue;
         }

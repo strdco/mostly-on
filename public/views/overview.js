@@ -5,6 +5,7 @@ import { stopManagingBlocker, stopManagingDialog } from './database.js';
 import { lagLimits, delayText, restoresPaused } from './lag.js';
 import { describeSchedule } from './schedule.js';
 import { unmanagedHealth, unmanagedNotApplicable, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
+import { spaceLevel, spaceShort, SPACE_RULE } from './space.js';
 
 // As in engine/backup-rules.js (the dashboard does not import engine code).
 const ONLY_FULL_MASTER = 'Mostly-On takes only full backups of master, and of databases in SIMPLE or BULK_LOGGED recovery.';
@@ -277,15 +278,34 @@ export function expectedMinutes(schedule) {
 }
 
 /**
- * Overall health of one database row: 'ok' | 'warn' | 'err', with the reasons
- * in words (colour is never the only signal).
+ * The volumes on a server (from /api/servers) that are low on free space, each with its
+ * level ('warn' | 'err'; public/views/space.js); only those holding dbName's files, if given.
  */
-export function dbHealth(d, alerts, thresholdMinutes) {
+export function lowVolumes(server, dbName = null) {
+    return (server?.health?.volumes ?? [])
+        .filter((v) => !dbName || v.databases.includes(dbName))
+        .map((v) => ({ ...v, level: spaceLevel(v) }))
+        .filter((v) => v.level === 'warn' || v.level === 'err');
+}
+
+const DISK_HELP =
+    'Little free space is left where the files of this database are. When a volume is full, the database cannot grow, so changes to it fail, and restores on a secondary stop. ' +
+    `${SPACE_RULE} Every volume is listed on its server's page.`;
+
+/**
+ * Overall health of one database row: 'ok' | 'warn' | 'err', with the reasons
+ * in words (colour is never the only signal). servers (/api/servers): for the
+ * free space where its files are. When that is the only problem, the label says
+ * "disk space" instead of "warning" or "error".
+ */
+export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
     const reasons = [];
     let level = 0;
-    const flag = (lvl, text) => {
+    let onlyDisk = true;
+    const flag = (lvl, text, { disk = false } = {}) => {
         level = Math.max(level, lvl);
         reasons.push(text);
+        if (!disk) onlyDisk = false;
     };
     if (!d.primary) flag(2, 'no primary');
     else if (d.primary.live && (d.primary.live.state !== 'ONLINE' || d.primary.live.isInStandby)) flag(2, `primary is ${stateText(d.primary.live, 'primary')}`);
@@ -318,7 +338,14 @@ export function dbHealth(d, alerts, thresholdMinutes) {
     if (d.foreignLogBackups) flag(d.backup_only ? 1 : 2, 'log backup taken outside Mostly-On');
     const mine = alerts.filter((a) => a.database_id === d.id);
     if (mine.length) flag(mine.some((a) => a.severity === 'error') ? 2 : 1, `${mine.length} active alert${mine.length === 1 ? '' : 's'}`);
-    return { kind: ['ok', 'warn', 'err'][level], label: ['healthy', 'warning', 'error'][level], reasons };
+    // Free space where its files are, on each of its servers.
+    for (const r of d.replicas) {
+        for (const v of lowVolumes(servers.find((s) => s.id === r.server_id), d.name)) {
+            flag(v.level === 'err' ? 2 : 1, `on ${r.server_name}, ${v.mount} has ${spaceShort(v)}`, { disk: true });
+        }
+    }
+    const label = level && onlyDisk ? 'disk space' : ['healthy', 'warning', 'error'][level];
+    return { kind: ['ok', 'warn', 'err'][level], label, reasons };
 }
 
 // How a database is managed, in words, for the manage control's accessible name.
@@ -370,7 +397,7 @@ export function overviewView() {
         if (mine !== loads) return; // a newer load started meanwhile: its data is fresher
         clear(alertsBox).append(...[activeAlertsCallout(alerts)].filter((x) => x !== null));
         const threshold = settings['alerts.lag_threshold_minutes'];
-        const health = new Map(dbs.map((d) => [d.id, dbHealth(d, alerts, threshold)]));
+        const health = new Map(dbs.map((d) => [d.id, dbHealth(d, alerts, threshold, servers)]));
 
         // One group per server: a log-shipped database under its primary, a
         // backups-only one under its own server, then the databases found
@@ -412,7 +439,7 @@ export function overviewView() {
                             // Backups and restores show as icons in their own columns; only the rest needs a line here.
                             const other = busyWithoutIcon(d);
                             return [
-                                badge(x.label, x.kind),
+                                x.label === 'disk space' ? tipBadge(x.label, x.kind, DISK_HELP) : badge(x.label, x.kind),
                                 x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null,
                                 other.length ? h('p.running', `Running: ${busyText(other, d.replicas)}`) : null,
                             ];
@@ -460,6 +487,15 @@ export function overviewView() {
         const s = g.server;
         const name = s ? h('a.group-name', { href: `#/servers/${g.id}` }, g.name) : h('span.group-name', g.name);
         const problem = !s ? null : !s.enabled ? badge('disabled') : s.health && !s.health.ok ? badge('unreachable', 'err') : null;
+        // Low free space anywhere it keeps database files (tempdb and unmanaged databases too).
+        const low = lowVolumes(s);
+        const disk = low.length
+            ? tipBadge('disk space', low.some((v) => v.level === 'err') ? 'err' : 'warn', [
+                  `Little free space on ${s.name}: `,
+                  low.map((v) => `${v.mount} has ${spaceShort(v)}`).join('; '),
+                  `. When a volume is full, the databases on it cannot grow, and restores there fail. ${SPACE_RULE}`,
+              ])
+            : null;
         const shipTo = s?.auto_manage ? g.servers.find((x) => x.id === s.ship_to_server_id) : null;
         const auto = s?.auto_manage
             ? tipBadge(
@@ -470,7 +506,7 @@ export function overviewView() {
                       ' Change it on the server page.',
               )
             : null;
-        return [name, problem ? [' ', problem] : null, auto ? [' ', auto] : null];
+        return [name, problem ? [' ', problem] : null, disk ? [' ', disk] : null, auto ? [' ', auto] : null];
     }
 
     /**

@@ -61,6 +61,25 @@ export async function databases(serverId) {
     }));
 }
 
+/**
+ * Free space where the databases' files are: [{ mount, total, free, databases: [names] }],
+ * one per volume (its mount point; on Linux, where SQL Server does not report it, one per folder).
+ */
+export async function volumes(serverId) {
+    const r = await query(serverId, Q.VOLUME_SPACE);
+    const byMount = new Map();
+    for (const row of r.recordset) {
+        const mount = row.volume_mount_point || row.folder;
+        const total = Number(row.total_bytes);
+        const free = Number(row.available_bytes);
+        if (!byMount.has(mount)) byMount.set(mount, { mount, total, free, databases: [] });
+        const v = byMount.get(mount);
+        v.free = Math.min(v.free, free); // folders on one volume, asked a moment apart
+        if (!v.databases.includes(row.name)) v.databases.push(row.name);
+    }
+    return [...byMount.values()];
+}
+
 export async function dbBackupState(serverId, dbName) {
     const r = await query(serverId, Q.DB_BACKUP_STATE, { db: T.sysname(dbName) });
     const d = r.recordset[0];

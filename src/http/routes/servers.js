@@ -5,6 +5,7 @@ import * as databases from '../../store/repos/databases.js';
 import * as ops from '../../store/repos/operations.js';
 import { evaluateSoon } from '../../notify/alerts.js';
 import * as health from '../../engine/health.js';
+import * as diskSpace from '../../engine/disk-space.js';
 import { resetPool, testConnection, connectErrorText } from '../../sql/pool.js';
 import { setupScriptFor } from '../../sql/setup-script.js';
 import { slotStatus } from '../../sql/slots.js';
@@ -53,8 +54,10 @@ function withHealth(s) {
         remove_blocker: s.removed_at ? null : removeBlocker(s.id),
         work: slotStatus(s.id), // backups and restores: the limit, running now, waiting
         health: h
-            ? { ok: h.ok, checkedAt: h.checkedAt, error: h.error, warnings: h.warnings, info: h.info, databases: h.databases, setup: h.setup }
+            ? { ok: h.ok, checkedAt: h.checkedAt, error: h.error, warnings: h.warnings, info: h.info, databases: h.databases, setup: h.setup, volumes: h.volumes ?? null }
             : null,
+        // Free space on the backup share, where this server's backups go (null before the first check).
+        share: diskSpace.shareOf(s),
     };
 }
 

@@ -91,6 +91,37 @@ ORDER BY d.name;`;
 
 export { utc };
 
+// Free space where each database's files are (tempdb too: one row per database
+// and folder). sys.dm_os_volume_stats answers nothing for a database that is
+// RESTORING (a secondary), and each call costs a few milliseconds, so it is
+// asked once per folder, for a file of an ONLINE database there if any, and
+// the answer counts for every file in that folder. volume_mount_point is NULL
+// on Linux: the caller then tells volumes apart by folder.
+export const VOLUME_SPACE = `
+WITH files AS (
+    SELECT d.name,
+           d.state_desc,
+           mf.database_id,
+           mf.file_id,
+           LEFT(mf.physical_name, LEN(mf.physical_name)-CHARINDEX(N'/', REVERSE(REPLACE(mf.physical_name, N'\\', N'/')))) AS folder
+    FROM sys.master_files AS mf
+    INNER JOIN sys.databases AS d ON d.database_id=mf.database_id),
+probes AS (
+    SELECT f.folder,
+           f.database_id,
+           f.file_id,
+           ROW_NUMBER() OVER (PARTITION BY f.folder ORDER BY (CASE WHEN f.state_desc=N'ONLINE' THEN 0 ELSE 1 END), f.database_id, f.file_id) AS rn
+    FROM files AS f),
+space AS (
+    SELECT p.folder, vs.volume_mount_point, vs.total_bytes, vs.available_bytes
+    FROM (SELECT p.folder, p.database_id, p.file_id FROM probes AS p WHERE p.rn=1) AS p
+    CROSS APPLY sys.dm_os_volume_stats(p.database_id, p.file_id) AS vs)
+
+SELECT DISTINCT f.name, f.folder, s.volume_mount_point, s.total_bytes, s.available_bytes
+FROM files AS f
+INNER JOIN space AS s ON s.folder=f.folder
+ORDER BY f.folder, f.name;`;
+
 // --- backup engine ----------------------------------------------------------
 
 // Fresh state of one database on its primary, right before a backup.

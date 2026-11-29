@@ -226,11 +226,13 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   - a backup or restore failed;
   - a backup was taken outside Mostly-On;
   - an old primary is out of sync, or is accepting writes (split brain);
-  - a failover or other operation failed.
+  - a failover or other operation failed;
+  - free space is low on the backup share, or in a server's data drive (see **Disk space** below).
 
   ![With log backups every 15 minutes, a secondary is normally up to 15 minutes old. With an alert threshold of 10 minutes, Mostly-On alerts once it is more than 25 minutes old](docs/images/alert-threshold.png)
 
   Alert state survives restarts, so nothing is sent twice.
+- **Disk space.** Mostly-On watches the free space on the backup share (as the controller sees it) and on each server's data and log volumes (`sys.dm_os_volume_stats`). It turns amber below 10 GB or 10% free, whichever is larger, and red below 2 GB or 5%; on a small volume, at half and a quarter at most. Both raise an alert. On the Overview, a database with files on a low volume shows a **disk space** chip, and so does its server; the server's page lists every volume.
 - **Crash safety.** Every multi-step job (failovers, adding or reinitializing a secondary) is recorded step by step. After a restart, an interrupted job is never continued on its own: the **Operations** page shows exactly where it stopped, what to check, and offers **Resume** or **Mark resolved**.
 
   ![The Operations page with an interrupted "Add secondary" job: steps 1 and 2 done, step 3 (restore the FULL backup on sql3) interrupted at 11 percent, steps 4 and 5 pending, and the buttons Resume and Mark resolved](docs/images/operations-interrupted.png)

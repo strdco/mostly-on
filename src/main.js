@@ -16,6 +16,7 @@ import * as users from './store/repos/users.js';
 import { initPools, closeAll as closePools } from './sql/pool.js';
 import * as health from './engine/health.js';
 import * as discovery from './engine/discovery.js';
+import * as diskSpace from './engine/disk-space.js';
 import * as autoManage from './engine/auto-manage.js';
 import * as scheduler from './engine/scheduler.js';
 import * as retention from './engine/retention.js';
@@ -74,6 +75,7 @@ else if (cfg.adminPasswordHash) log.info('ADMIN_USER and ADMIN_PASSWORD_HASH are
 await health.checkAll();
 await reconcileOnStartup();
 health.start();
+diskSpace.start();
 discovery.start();
 autoManage.start(); // after discovery: both run after each health check, in this order
 scheduler.applyDefaultSchedules(); // schedules that follow a default (after a catalog upgrade, they may not match it yet)
@@ -111,6 +113,7 @@ async function shutdown(signal) {
     restoreLoop.stop();
     retention.stop();
     discovery.stop();
+    diskSpace.stop();
     health.stop();
     closeAllStreams();
     server.close();
