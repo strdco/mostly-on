@@ -4,7 +4,8 @@
 //   1. register both servers, manage a new database on sql1, add sql2 as its secondary
 //   1b. the restricted login can only act through the helper procedures, within their guard rails
 //   2. ship a row, fail over to sql2 (tail-log backup), the row is there
-//   3. fail back to sql1; a row written on sql2 comes along
+//   3. fail back to sql1; a row written on sql2 comes along. sql2 runs Developer Edition, so its
+//      backups are compressed and Express sql1 restores them; sql1's are not (Express cannot compress)
 //   4. stop sql1, fail over without it: shipped rows survive, the unshipped one is lost
 //   5. start sql1: its copy is out of sync; reinitialize it and it ships again
 //   5b. restore copies as they were at a point in time (from the backups, and after a fresh log backup)
@@ -34,6 +35,17 @@ const replica = async (serverName) => (await api.get(`/api/databases/${dbId}`)).
 const primaryName = async () => (await replica('sql1'))?.role === 'primary' ? 'sql1' : 'sql2';
 const dbOwner = async (server) => (await q(server, 'SELECT SUSER_SNAME(owner_sid) AS owner FROM sys.databases WHERE name=@name;', { name: DB }))[0]?.owner ?? null;
 const asMostlyOn = (server, text) => sqlAs('mostly_on', secrets.moPassword, server, text);
+/** ItShop's backups taken on a server (not the ones restored there), and how many are compressed. */
+const backupsTakenOn = async (server) =>
+    (
+        await q(
+            server,
+            `SELECT COUNT(*) AS total, ISNULL(SUM(CASE WHEN ms.is_compressed=1 THEN 1 ELSE 0 END), 0) AS compressed
+             FROM msdb.dbo.backupset AS bs INNER JOIN msdb.dbo.backupmediaset AS ms ON ms.media_set_id=bs.media_set_id
+             WHERE bs.database_name=@name AND bs.server_name=@@SERVERNAME;`,
+            { name: DB },
+        )
+    )[0];
 
 async function insertRow(server, note) {
     await q(server, `INSERT INTO ${DB}.dbo.orders (note) VALUES (@note);`, { note });
@@ -207,6 +219,15 @@ test('3. fail back to sql1, as another user: the audit trail and both error logs
     assert.equal(await primaryName(), 'sql1');
     assert.equal(await dbOwner('sql1'), 'app_owner', 'failing back restores the real owner (same SID on sql1)');
     assert.equal(await rowCount('sql1', 'written on sql2'), 1);
+
+    // Developer Edition (sql2) compressed its log backups and the tail-log backup, and Express (sql1) restored them.
+    const sql2 = await backupsTakenOn('sql2');
+    assert.ok(sql2.total >= 2, `sql2 took backups (${sql2.total})`);
+    assert.equal(sql2.compressed, sql2.total, 'every backup taken on sql2 is compressed');
+    const sql1 = await backupsTakenOn('sql1');
+    assert.ok(sql1.total >= 2 && sql1.compressed === 0, `Express (sql1) cannot compress (${sql1.compressed} of ${sql1.total})`);
+
+    // Back on Express: uncompressed log backups now follow the compressed ones in the chain, and sql2 restores them.
     await insertRow('sql1', 'after failback');
     await shipTo('sql2');
 });

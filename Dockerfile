@@ -25,6 +25,11 @@ COPY public ./public
 COPY scripts ./scripts
 COPY sql ./sql
 
+# The version, from the release tag (publish workflow): package.json in the
+# repository only holds a placeholder. A local build keeps the placeholder.
+ARG VERSION=
+RUN if [ -n "$VERSION" ]; then npm pkg set version="$VERSION"; fi
+
 # Run as uid 10001, gid 0: the same uid the mssql containers use, so the
 # controller can create backup directories that SQL Server writes into and
 # delete backup files SQL Server created (retention).
