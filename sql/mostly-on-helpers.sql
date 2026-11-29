@@ -332,7 +332,7 @@ GO
 
 -- RESTORE LOG WITH NORECOVERY, or STANDBY (readable copy) when @undo is given.
 -- Anyone using a readable copy is disconnected first.
--- @stop_at (point-in-time restore, always NORECOVERY): stop at that moment, in
+-- @stop_at (point-in-time restore, always NORECOVERY): stop at that point in time, in
 -- the local time of the server that wrote the log. STOPAT takes a string, not
 -- a datetime2 variable.
 CREATE PROCEDURE mostly_on.restore_log

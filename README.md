@@ -303,21 +303,21 @@ For server maintenance, you can fail over all log-shipped databases by clicking 
 
 ## Restoring to a point in time
 
-Someone deleted the wrong rows at 14:03? On the database's page, press **Restore…**, pick the date and time (type it to the second, in your browser's time zone, or drag the slider across the restorable range) and choose what to do. The dialog shows the points-in-time you can restore to, depending on the recovery model and what backups are available.
+Someone deleted the wrong rows at 14:03? On the database's page, press **Restore…**, pick the point in time (type the date and time to the second, in your browser's time zone, or drag the slider across the restorable range) and choose what to do. The dialog shows the points in time you can restore to, depending on the recovery model and what backups are available. The slider's last stop is **Now**: the copy then holds every change up to when you press **Restore**, however long the dialog was open.
 
-<img src="docs/images/restore-dialog.png" width="624" alt="The dialog Restore Sales: a date and time field with a slider from the earliest possible moment to now, a choice between restoring a fresh copy and rolling back Sales on all replicas, the server to restore to, and the name of the restored database">
+<img src="docs/images/restore-dialog.png" width="624" alt="The dialog Restore Sales: a date and time field with a slider from the earliest possible point in time to now, a choice between restoring a fresh copy and rolling back Sales on all replicas, the server to restore to, and the name of the restored database">
 
 ### Restore a copy (safe)
 
-Restores the database as it was at that moment as a fresh copy, under a **new name** (for example `Sales_20261121_1403`), on any registered server. The original database is unchanged. Good if you need to look at an old snapshot of the database, then copy data you need back into the live database.
+Restores the database as it was at that point in time as a fresh copy, under a **new name** (for example `Sales_20261121_1403`), on any registered server. The original database is unchanged. Good if you need to look at an old snapshot of the database, then copy data you need back into the live database.
 
 Mostly-On does not back up or manage the copy. Drop it when you are done (`DROP DATABASE [Sales_20261121_1403];`).
 
 ### Roll back the database (destructive)
 
-Puts the managed database itself back to that moment, on the primary and on every secondary. **Every change made after this point-in-time disappears from the database.**
+Puts the managed database itself back to that point in time, on the primary and on every secondary. **Every change made after this point in time disappears from the database.**
 
-The tail-log backup and the other backups from after the point-in-time stay on the file share until retention deletes them. However, the dashboard will only offer point-in-times on the database's *current* branch, so there's no managed way to undo a rollback. **If you might need any of the changes made after the point-in-time, first restore a copy as it is now, then roll it back.**
+The tail-log backup and the other backups from after the point in time stay on the file share until retention deletes them. However, the dashboard will only offer points in time on the database's *current* branch, so there's no managed way to undo a rollback. **If you might need any of the changes made after the point in time, first restore a copy as it is now, then roll it back.**
 
 ![Rolling Sales back to 14:03 at 14:30. The backups after 14:03, up to the tail-log backup at 14:30, become an old branch that stays on the share until retention deletes it but is no longer offered. Sales continues from 14:03 on a new, current branch, and its secondaries follow it.](docs/images/rollback-branches.png)
 
@@ -413,8 +413,8 @@ The integration suite uses those three files too. It starts its own isolated com
 3. Fail back, and get the original owner back.
 4. Stop the primary, fail over without it, and check that shipped rows survived and the unshipped row is lost.
 5. Bring the old primary back, see it flagged out of sync, and reinitialize it.
-6. Restore copies of the database as it was at a moment, from the backups and after a fresh log backup: the row written after the moment is not in the copy, and the original is untouched.
-7. Roll the database back to a moment: the change after it is gone, the tail-log backup that holds it stays on the share, and the secondary continues from the first log backup on the new branch.
+6. Restore copies of the database as it was at a point in time, from the backups and at **Now** (after a fresh log backup): the row written after the point in time is not in the copy, and the original is untouched.
+7. Roll the database back to a point in time: the change after it is gone, the tail-log backup that holds it stays on the share, and the secondary continues from the first log backup on the new branch.
 8. Check that notifications are sent once and not repeated after a controller restart, using the mock Pushover in `docker-compose.test.yml`.
 9. Switch the log-shipped database to BULK_LOGGED recovery: an alert says that it gets no log backups. Back in FULL recovery, shipping catches up and the alert resolves.
 10. Back up master on both servers and a SIMPLE database (backups only): each server gets its own folder, LOG backups are skipped until the database is in FULL recovery, and secondaries and restores are refused.
@@ -444,7 +444,7 @@ This is a mixed list of intentional design choices and possible future improveme
 - **Backups-only databases are never restored by Mostly-On.** Restore them by hand from their `<database>@<server>` folder. Restoring master needs the SQL Server started in single-user mode; see Microsoft's documentation.
 - **model usually gets LOG backups every 5 minutes.** On most editions model is in FULL recovery, so that new databases start in FULL recovery too. Its log backups are tiny; switch its LOG schedule off on its page if you don't want them. Don't switch model to SIMPLE recovery: new databases would start in SIMPLE.
 - **A log-shipped name is taken on every server.** A log-shipped database is one database on every server, so a database with the same name on another server cannot be managed, not even as backups only.
-- **Point-in-time restore and time zones.** SQL Server reads the moment in the local time of the server that wrote the log backup. Mostly-On converts it with that server's current UTC offset, so a moment within the hour around a DST change can be off by an hour; check the copy before relying on it.
+- **Point-in-time restore and time zones.** SQL Server reads the point in time in the local time of the server that wrote the log backup. Mostly-On converts it with that server's current UTC offset, so a point in time within the hour around a DST change can be off by an hour; check the copy before relying on it.
 
 ---
 

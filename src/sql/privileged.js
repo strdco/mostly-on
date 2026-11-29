@@ -67,7 +67,7 @@ export function restoreDatabase({ db, path, moves = [], replace = false, mustNot
 
 /**
  * RESTORE LOG, NORECOVERY or (with undo) STANDBY; disconnects readers first.
- * stopAt (point in time): a Date whose UTC fields are the moment in the local
+ * stopAt (point in time): a Date whose UTC fields are the point in time in the local
  * time of the server that wrote the log (chain.stopAtLocal()).
  */
 export function restoreLog({ db, path, undo = null, stopAt = null }) {

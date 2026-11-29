@@ -252,8 +252,8 @@ export function retentionPlan({ files, secondaries, retentionDays, now, extraPro
 // --- point-in-time restore ---------------------------------------------------------
 //
 // msdb records backup times to the whole second (truncated), so:
-//  - a FULL or DIFF can be the base for a moment only if it finished at least
-//    a second before it (RESTORE ... STOPAT refuses a moment inside the base);
+//  - a FULL or DIFF can be the base for a point in time only if it finished at least
+//    a second before it (RESTORE ... STOPAT refuses a point in time inside the base);
 //  - a log backup surely holds every change up to its recorded start time.
 
 const SECOND_MS = 1000;
@@ -261,12 +261,12 @@ const ms = (iso) => new Date(iso).getTime();
 const baseReady = (f, t) => !!f.backup_finish && ms(f.backup_finish) + SECOND_MS <= t;
 
 /**
- * The moments a database can be restored to from the backups on disk on the
- * active lineage: every moment from `from` to `to` (ISO strings, UTC).
+ * The points in time a database can be restored to from the backups on disk on the
+ * active lineage: every one from `from` to `to` (ISO strings, UTC).
  *   from  a second after the oldest FULL or DIFF from which every log backup
  *         up to the newest one is there
  *   to    the start of the newest log backup (null if there is none after the
- *         base yet: then only a fresh log backup makes a moment restorable)
+ *         base yet: then only a fresh log backup makes a point in time restorable)
  * Returns { from, to, newestLog } or { problem } when nothing can be restored.
  */
 export function restorableRange({ files, lineage = null }) {
@@ -297,18 +297,18 @@ export function restorableRange({ files, lineage = null }) {
 }
 
 /**
- * What to restore for the moment `at` (ISO, UTC):
- *   full, diff  the newest FULL finished before the moment, and its newest DIFF
+ * What to restore for the point in time `at` (ISO, UTC):
+ *   full, diff  the newest FULL finished before the point in time, and its newest DIFF
  *               finished before it (or null)
  *   logs        every log from there, in order, up to the first one that surely
- *               holds the moment (restore each WITH STOPAT; stop as soon as the
+ *               holds the point in time (restore each WITH STOPAT; stop as soon as the
  *               database stops inside a log, see stopReached())
  * Returns { full, diff, logs, stopAt, problem } where problem explains why the
- * moment cannot be restored (null if it can).
+ * point in time cannot be restored (null if it can).
  */
 export function pointInTimePlan({ files, lineage = null, at }) {
     const t = ms(at);
-    if (!Number.isFinite(t)) return { problem: 'That is not a valid moment.' };
+    if (!Number.isFinite(t)) return { problem: 'That is not a valid point in time.' };
     const present = files.filter((f) => f.file_status === 'present' && f.last_lsn && onLineage(f, lineage));
     const fulls = present.filter((f) => f.type === 'FULL' && baseReady(f, t));
     if (!fulls.length) return { full: null, diff: null, logs: [], stopAt: at, problem: `There is no FULL backup from before ${at} on the backup share.` };
@@ -334,7 +334,7 @@ export function pointInTimePlan({ files, lineage = null, at }) {
 
 /**
  * After RESTORE LOG ... WITH STOPAT, NORECOVERY: did the database stop at the
- * moment inside this log (true), or did the whole log come before it (false:
+ * point in time inside this log (true), or did the whole log come before it (false:
  * restore the next one)? A stopped database's position is inside the log.
  */
 export function stopReached(position, file) {

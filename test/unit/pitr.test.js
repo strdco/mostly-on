@@ -1,10 +1,11 @@
-// Point-in-time restore: which moments can be restored, which backups a
+// Point-in-time restore: which points in time can be restored, which backups a
 // restore to one of them needs (src/engine/chain.js), and where the restored
 // files go (src/engine/restore-plan.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { restorableRange, pointInTimePlan, stopReached, stopAtLocal } from '../../src/engine/chain.js';
 import { copyMoves, inPlaceMoves } from '../../src/engine/restore-plan.js';
+import { checkPointInTime } from '../../src/engine/ops/pitr.js';
 
 const at = (min, sec = 0) => new Date(Date.UTC(2026, 10, 21, 12, min, sec)).toISOString();
 let nextId = 1;
@@ -67,7 +68,7 @@ test('range: a FULL without logs after it yet has no end (a fresh log backup is 
     assert.match(restorableRange({ files: [] }).problem, /no FULL/);
 });
 
-test('plan: newest base before the moment, then logs up to the first one that surely holds it', () => {
+test('plan: newest base before the point in time, then logs up to the first one that surely holds it', () => {
     const c = chain();
     const files = Object.values(c);
     let p = pointInTimePlan({ files, at: at(15) });
@@ -81,17 +82,17 @@ test('plan: newest base before the moment, then logs up to the first one that su
     assert.deepEqual(ids(p.logs), [c.l3.id, c.l4.id], 'logs from the DIFF on: L3 ends at LSN 400, L4 starts after 12:33');
 
     p = pointInTimePlan({ files, at: at(25, 0) });
-    assert.equal(p.diff, null, 'a DIFF that finished in the same second is not before the moment');
+    assert.equal(p.diff, null, 'a DIFF that finished in the same second is not before the point in time');
 });
 
-test('plan: a moment after the newest log start needs a fresh log backup; one before the FULL is refused', () => {
+test('plan: a point in time after the newest log start needs a fresh log backup; one before the FULL is refused', () => {
     const files = Object.values(chain());
     assert.match(pointInTimePlan({ files, at: at(45) }).problem, /new log backup is needed/);
     assert.match(pointInTimePlan({ files, at: at(0) }).problem, /no FULL backup from before/);
-    assert.match(pointInTimePlan({ files, at: 'yesterday' }).problem, /not a valid moment/);
+    assert.match(pointInTimePlan({ files, at: 'yesterday' }).problem, /not a valid point in time/);
 });
 
-test('plan: a deleted log between the base and the moment is reported, not skipped', () => {
+test('plan: a deleted log between the base and the point in time is reported, not skipped', () => {
     const c = chain();
     c.l1.file_status = 'deleted';
     const p = pointInTimePlan({ files: Object.values(c), at: at(15) });
@@ -118,8 +119,19 @@ test('plan: after a failover, logs abandoned on the old branch are not used', ()
 test('stop detection: a database that stopped inside a log is done', () => {
     const log = { first_lsn: '200', last_lsn: '300' };
     assert.equal(stopReached('250', log), true);
-    assert.equal(stopReached('300', log), false, 'the whole log came before the moment: restore the next one');
+    assert.equal(stopReached('300', log), false, 'the whole log came before the point in time: restore the next one');
     assert.equal(stopReached(null, log), false);
+});
+
+test('now is when the restore starts, on the controller clock; never for a rollback, or when the primary is unreachable', () => {
+    const range = (extra) => ({ database: 'Sales', from: at(0), to: at(50), untilNow: true, primary: { name: 'sql1', ok: true }, ...extra });
+    const before = Date.now();
+    const now = Date.parse(checkPointInTime(range(), 'now', { mode: 'copy' }));
+    assert.ok(now >= before && now <= Date.now(), 'not the time the dialog was opened');
+    assert.throws(() => checkPointInTime(range(), 'now', { mode: 'rollback' }), /back to now would change nothing/);
+    assert.throws(() => checkPointInTime(range({ untilNow: false, primary: { name: 'sql1', ok: false } }), 'now', { mode: 'copy' }), /only reach .*not reachable/);
+    assert.equal(checkPointInTime(range(), at(30), { mode: 'rollback' }), at(30), 'a chosen time is kept as it is');
+    assert.throws(() => checkPointInTime(range(), new Date(Date.now() + 60_000).toISOString(), { mode: 'copy' }), /in the future/);
 });
 
 test("STOPAT is given in the writing server's local time", () => {
