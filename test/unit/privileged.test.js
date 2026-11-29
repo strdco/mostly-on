@@ -89,3 +89,23 @@ test('the setup script: its version matches, and only take_backup may touch syst
     assert.match(takeBackup, /check_database @db=@db, @backup=1;/);
     assert.match(takeBackup, /DB_ID\(@db\)=1 AND @type!='FULL'/, 'master: FULL only');
 });
+
+test('the setup script: backups are compressed only where the server can, with every value a parameter', async () => {
+    const { readFileSync } = await import('node:fs');
+    const sql = readFileSync(new URL('../../sql/mostly-on-helpers.sql', import.meta.url), 'utf8');
+    const fn = /CREATE FUNCTION mostly_on\.backup_compression\(\)[\s\S]*?\nGO/.exec(sql)?.[0];
+    assert.ok(fn, 'one function decides');
+    assert.match(fn, /EngineEdition'\)\) IN \(2, 3\) AND .*SERVERPROPERTY\(N'Edition'\)\) NOT LIKE N'Web%'\) RETURN N'COMPRESSION';/, 'not Express (4) or Web');
+    assert.match(fn, /RETURN N'NO_COMPRESSION';/);
+    for (const proc of ['take_backup', 'tail_log']) {
+        const body = new RegExp(`CREATE PROCEDURE mostly_on\\.${proc}[\\s\\S]*?\\nGO`).exec(sql)[0];
+        assert.match(body, /\+mostly_on\.backup_compression\(\)\+/, `${proc} asks the function`);
+        assert.doesNotMatch(body, /^\s*BACKUP (DATABASE|LOG)\b/m, `${proc}: no static BACKUP statement left`);
+        assert.match(
+            body,
+            /EXECUTE sys\.sp_executesql @\w+, N'@db sysname, @path nvarchar\(400\), @name nvarchar\(128\), @description nvarchar\(255\)', @db=@db, @path=@path, @name=@name, @description=@description;/,
+            `${proc}: the values go in as parameters`,
+        );
+    }
+    assert.doesNotMatch(sql, /INIT, NO_COMPRESSION/, 'no backup is uncompressed on purpose any more');
+});

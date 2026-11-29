@@ -195,9 +195,8 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
 
 - **Backups.** Each managed database has a FULL, DIFF and LOG schedule. They follow the default schedules under Settings, unless you create a custom schedule on the database's page. DIFF backups can speed up point-in-time restores for large databases and are disabled by default.
 
-> [!IMPORTANT]
-> Backups are not compressed, in order to maintain compatibility with SQL Server Express Edition.
-
+- **Compression.** Backups are compressed where the SQL Server edition allows: Enterprise, Standard and Developer Edition. Express and Web Edition can't create compressed backups. Every edition can restore both, and a backup chain can mix them, like after a failover between a Standard and an Express server.
+  - On SQL Server 2022 and later, the server's `backup compression algorithm` setting applies. If you set it to `QAT_DEFLATE`, every server that restores those backups needs Intel QAT set up (software mode is enough, but it isn't available on Linux), or its restores will fail with error 17441.
 - At most **2 backup/restore operations run at a time** on each SQL Server. Change this default under Settings (**SQL Servers connections**), or give a server a custom value (server, **More options**).
   - Health checks and other short queries have their own connections and never wait, so a busy server is never reported unreachable.
   - Failovers and rollbacks never wait. A scheduled backup or a restore that is still waiting when a failover or rollback needs its database gives way, and runs again later.

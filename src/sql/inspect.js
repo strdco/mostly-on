@@ -182,7 +182,7 @@ export function normalizeBackupset(r) {
         is_copy_only: r.is_copy_only ? 1 : 0,
         has_checksum: r.has_backup_checksums ? 1 : 0,
         is_damaged: !!r.is_damaged,
-        size_bytes: r.backup_size === null ? null : Number(r.backup_size),
+        size_bytes: r.file_size === null ? null : Number(r.file_size),
         first_lsn: r.first_lsn,
         last_lsn: r.last_lsn,
         checkpoint_lsn: r.checkpoint_lsn,

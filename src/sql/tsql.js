@@ -155,7 +155,7 @@ const BACKUPSET_COLUMNS = `
        bs.is_copy_only,
        bs.has_backup_checksums,
        bs.is_damaged,
-       CAST(bs.backup_size AS bigint) AS backup_size,
+       CAST(ISNULL(bs.compressed_backup_size, bs.backup_size) AS bigint) AS file_size, -- bytes on disk, compressed or not
        CAST(bs.first_lsn AS varchar(25)) AS first_lsn,
        CAST(bs.last_lsn AS varchar(25)) AS last_lsn,
        CAST(bs.checkpoint_lsn AS varchar(25)) AS checkpoint_lsn,
