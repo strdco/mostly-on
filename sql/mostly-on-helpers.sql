@@ -653,5 +653,5 @@ SELECT N'Mostly-On helper procedures version '+CONVERT(nvarchar(11), mostly_on.h
 
 GO
 
-SET NOEXECUTE OFF;
+SET NOEXEC OFF;
 GO
