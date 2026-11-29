@@ -36,10 +36,10 @@ export function failoverRoutes(router) {
         return { operation: started.operation };
     });
 
-    // The moments the database can be restored to, and the servers a copy can go to.
+    // The points in time the database can be restored to, and the servers a copy can go to.
     router.get('/api/databases/:id/restore-range', async (ctx) => restoreRange(idParam(ctx.params.id)));
 
-    // { mode: 'copy', at, target_server_id, new_name } or { mode: 'rollback', at, confirm }.
+    // { mode: 'copy', at, target_server_id, new_name } or { mode: 'rollback', at, confirm }. at: an ISO time, or 'now' (copy only).
     router.post('/api/databases/:id/point-in-time', async (ctx) => {
         const b = ctx.body || {};
         const started = await startPointInTime(idParam(ctx.params.id), {

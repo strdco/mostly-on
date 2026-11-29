@@ -1,23 +1,23 @@
 // Point-in-time restore, in two kinds:
 //
-// Copy (pitr_copy): restores the database as it was at a moment under a new
+// Copy (pitr_copy): restores the database as it was at a point in time under a new
 // name on any registered server, next to everything else. Nothing that exists
 // is touched and the copy is not managed by Mostly-On.
-//   validate, fresh_log (only if the moment is newer than the last log
+//   validate, fresh_log (only if the point in time is newer than the last log
 //   backup), plan, prepare (MOVE targets with new file names), restore (FULL,
 //   DIFF, logs WITH STOPAT), recover (+ owner)
 //
 // Rollback (pitr_rollback): puts the managed database itself back to the
-// moment, on the primary and on every secondary.
+// point in time, on the primary and on every secondary.
 //   lock, validate, tail_log (on the primary, which then stops taking writes;
-//   everything after the moment stays in the backups), plan, restore_primary
+//   everything after the point in time stays in the backups), plan, restore_primary
 //   (REPLACE, logs WITH STOPAT), recover, record_fork (the database continues
 //   on a new branch of its history, as after a failover), secondaries (each
-//   restored to the same moment, so it can follow the new branch; one that
+//   restored to the same point in time, so it can follow the new branch; one that
 //   cannot is marked for reinitializing), first_log
 //
 // Restoring a log WITH STOPAT leaves the database inside that log once it
-// reaches the moment; until then the whole log is applied and the next one is
+// reaches the point in time; until then the whole log is applied and the next one is
 // needed (chain.stopReached()). Every server stops at the same LSN, which is
 // where the rolled-back primary's history branches off (verified on SQL
 // Server 2019 and 2025: the secondaries continue from the new primary's first
@@ -70,8 +70,8 @@ function familyFiles(db) {
 }
 
 /**
- * The moments `databaseId` can be restored to. `to` is the newest moment the
- * backups hold; while the primary is reachable any later moment up to now
+ * The points in time `databaseId` can be restored to. `to` is the newest one
+ * the backups hold; while the primary is reachable any later one up to now
  * works too, because the restore takes a log backup first (`untilNow`).
  */
 export function restoreRange(databaseId) {
@@ -97,14 +97,19 @@ export function restoreRange(databaseId) {
     };
 }
 
-/** Checks a moment against the range; returns it as an ISO string. */
-function checkMoment(range, at, { mode }) {
-    const t = new Date(at).getTime();
+/**
+ * Checks a point in time against the range; returns it as an ISO string.
+ * 'now' is when the restore starts, on this clock: not when the dialog was
+ * opened, and not the browser's clock, which may be ahead.
+ */
+export function checkPointInTime(range, at, { mode }) {
+    if (at === 'now' && mode === 'rollback') throw fail(400, `Rolling ${range.database} back to now would change nothing: choose an earlier point in time`);
+    const now = Date.now();
+    const t = at === 'now' ? now : new Date(at).getTime();
     if (!at || !Number.isFinite(t)) throw fail(400, 'Choose the date and time to restore to');
     if (!range.from) throw fail(409, `${range.database} cannot be restored to a point in time: ${range.problem}`);
-    if (t < new Date(range.from).getTime()) throw fail(409, `The oldest moment ${range.database} can be restored to is ${range.from} (the oldest usable FULL backup)`);
-    const now = Date.now();
-    if (t > now) throw fail(409, 'That moment is in the future');
+    if (t < new Date(range.from).getTime()) throw fail(409, `The oldest point in time ${range.database} can be restored to is ${range.from} (the oldest usable FULL backup)`);
+    if (t > now) throw fail(409, 'That point in time is in the future');
     const end = range.to ? new Date(range.to).getTime() : null;
     if ((end === null || t > end) && !range.untilNow) {
         throw fail(409, `The backups of ${range.database} only reach ${range.to ?? 'the FULL backup'}, and the primary is not reachable to take a new log backup`);
@@ -113,7 +118,7 @@ function checkMoment(range, at, { mode }) {
     return new Date(t).toISOString();
 }
 
-// --- restoring one copy to the moment ------------------------------------------------------
+// --- restoring one copy to the point in time ----------------------------------------------
 
 /** The plan's files, from the ids saved in the operation. */
 function planFiles(ctx) {
@@ -148,11 +153,11 @@ function stopAtFor(log, at, restoringServerId) {
 
 /**
  * Restores FULL, DIFF and logs (WITH STOPAT) of the plan as `name` on
- * `server`, leaving it RESTORING at the moment. Resumable: progress is kept
+ * `server`, leaving it RESTORING at the point in time. Resumable: progress is kept
  * in ctx.state.restored[key].
  * Returns { position, reached, logIds } (logIds: the logs actually restored).
  */
-async function restoreToMoment(ctx, { key, server, name, files, at, moves, replace = false, mustNotExist = false, logIds = null, priority = false }) {
+async function restoreToPointInTime(ctx, { key, server, name, files, at, moves, replace = false, mustNotExist = false, logIds = null, priority = false }) {
     const get = () => ctx.state.restored?.[key] ?? {};
     const mark = (patch) => ctx.save({ restored: { ...(ctx.state.restored ?? {}), [key]: { ...get(), ...patch } } });
     const sqlPath = (f) => translatePath(f.rel_path, server, pathOpts('rel', 'sql'));
@@ -196,10 +201,10 @@ async function restoreToMoment(ctx, { key, server, name, files, at, moves, repla
         }
         if (position && L.lte(log.last_lsn, position)) continue; // the base already holds all of it
         if (!(await confirmOnDisk(log))) throw new Error(`Backup file ${log.rel_path} is missing from the backup share`);
-        // Only a log that may hold the moment gets STOPAT: earlier ones are restored whole,
+        // Only a log that may hold the point in time gets STOPAT: earlier ones are restored whole,
         // so servers in other time zones never stop too early.
         const mayHold = !log.backup_finish || new Date(log.backup_finish).getTime() + SECOND_MS >= t;
-        ctx.progress(`${server.name}: restoring ${log.rel_path}${mayHold ? ' up to the moment' : ''}`);
+        ctx.progress(`${server.name}: restoring ${log.rel_path}${mayHold ? ' up to the point in time' : ''}`);
         await assertSameBackup(server, log, sqlPath(log));
         mark({ attempting: log.id, before: position });
         await P.run(server.id, P.restoreLog({ db: name, path: sqlPath(log), stopAt: mayHold ? stopAtFor(log, at, server.id) : null }), runOpts);
@@ -232,7 +237,7 @@ function copySteps({ db, target, params }) {
         {
             name: 'plan',
             label: 'Choose the backups to restore',
-            guidance: 'Nothing has been restored yet. If a backup file is missing, put it back on the share and resume, or choose a later moment.',
+            guidance: 'Nothing has been restored yet. If a backup file is missing, put it back on the share and resume, or choose a later point in time.',
             check: (ctx) => (ctx.state.plan ? 'Already chosen' : false),
             run: (ctx) => makePlan(ctx, db, params.at),
         },
@@ -251,10 +256,10 @@ function copySteps({ db, target, params }) {
         },
         {
             name: 'restore',
-            label: `Restore ${name} on ${target.name} to the moment`,
+            label: `Restore ${name} on ${target.name} to the point in time`,
             guidance: `${name} on ${target.name} is only partly restored (RESTORING). Fix the cause and resume, or remove it with DROP DATABASE [${name}]; on ${target.name} and mark the operation resolved. ${db.name} itself is not affected.`,
             run: async (ctx) => {
-                const r = await restoreToMoment(ctx, { key: 'copy', server: target, name, files: planFiles(ctx), at: params.at, moves: ctx.state.moves, mustNotExist: true });
+                const r = await restoreToPointInTime(ctx, { key: 'copy', server: target, name, files: planFiles(ctx), at: params.at, moves: ctx.state.moves, mustNotExist: true });
                 ctx.save({ stoppedAt: r.position });
                 return `${r.logIds.length} log backup(s) restored; stopped at LSN ${r.position}`;
             },
@@ -279,30 +284,30 @@ function copySteps({ db, target, params }) {
 
 /**
  * msdb keeps backup times in whole seconds: a log backup that starts in the
- * same second as the moment cannot be shown to hold it. Before taking the log
- * backup that must reach the moment, wait until the moment is safely past.
+ * same second as the point in time cannot be shown to hold it. Before taking
+ * the log backup that must reach it, wait until it is safely past.
  */
-async function waitPastMoment(ctx, at) {
+async function waitPastPointInTime(ctx, at) {
     const wait = new Date(at).getTime() + 2 * SECOND_MS - Date.now();
     if (wait > 0) {
-        ctx.progress('Waiting a moment, so the log backup starts after the chosen time');
+        ctx.progress('Waiting a second or two, so the log backup starts after the chosen point in time');
         await sleep(wait);
     }
 }
 
-/** Copy mode: a LOG backup on the primary when the moment is newer than the newest log backup. */
+/** Copy mode: a LOG backup on the primary when the point in time is newer than the newest log backup. */
 function freshLogStep(db, at) {
     return {
         name: 'fresh_log',
-        label: 'Take a log backup, if the moment is newer than the last one',
+        label: 'Take a log backup, if the point in time is newer than the last one',
         check: (ctx) => (ctx.state.freshLogChecked ? (ctx.state.freshLogFileId ? `Backup #${ctx.state.freshLogFileId} already taken` : 'Not needed') : false),
         run: async (ctx) => {
             const plan = pointInTimePlan({ files: familyFiles(db), lineage: forks.lineage(db.id), at });
             if (!plan.problem || !/new log backup is needed/.test(plan.problem)) {
                 ctx.save({ freshLogChecked: true });
-                return 'Not needed: the backups already reach the moment';
+                return 'Not needed: the backups already reach the point in time';
             }
-            await waitPastMoment(ctx, at);
+            await waitPastPointInTime(ctx, at);
             let started;
             for (let i = 0; ; i++) {
                 try {
@@ -353,7 +358,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
                 const p = await live(primaryServer);
                 if (!p || p.state !== 'ONLINE' || p.standby) throw new Error(`${db.name} is ${p ? p.state : 'missing'} on ${primaryServer.name}; a rollback needs it ONLINE`);
                 const range = restorableRange({ files: familyFiles(db), lineage: forks.lineage(db.id) });
-                if (!range.from || new Date(at).getTime() < new Date(range.from).getTime()) throw new Error(`${at} can no longer be restored: ${range.problem ?? `the oldest moment is ${range.from}`}`);
+                if (!range.from || new Date(at).getTime() < new Date(range.from).getTime()) throw new Error(`${at} can no longer be restored: ${range.problem ?? `the oldest point in time is ${range.from}`}`);
                 forks.ensureRoot(db.id, p.recoveryForkGuid);
                 ctx.save({ oldForkGuid: p.recoveryForkGuid });
                 return `${db.name} is online on ${primaryServer.name}`;
@@ -372,7 +377,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
                 return `The tail-log backup was taken before the interruption; recorded as #${file.id}`;
             },
             run: async (ctx) => {
-                await waitPastMoment(ctx, at);
+                await waitPastPointInTime(ctx, at);
                 ensureDir(primaryServer, backupRelDir(db.name, 'LOG'));
                 const relPath = uniqueRelPath(db, 'LOG', primaryServer);
                 ctx.save({ tailRelPath: relPath });
@@ -387,7 +392,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
                 const file = await catalogTail(db, primaryServer, relPath, ctx.op.id);
                 if (!file) throw new Error(`SQL Server on ${primaryServer.name} has no record of the tail-log backup to ${relPath}`);
                 ctx.save({ tailFileId: file.id });
-                return `#${file.id} ${relPath}. Every change up to now is in the backups, including those after the moment`;
+                return `#${file.id} ${relPath}. Every change up to now is in the backups, including those after the point in time`;
             },
         },
         {
@@ -399,13 +404,13 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
         },
         {
             name: 'restore_primary',
-            label: `Restore ${db.name} on ${primaryServer.name} to the moment`,
-            guidance: `${db.name} on ${primaryServer.name} is being restored and accepts no changes. Fix the cause and resume; the backups from after the moment, including the tail-log backup, are still on the share.`,
+            label: `Restore ${db.name} on ${primaryServer.name} to the point in time`,
+            guidance: `${db.name} on ${primaryServer.name} is being restored and accepts no changes. Fix the cause and resume; the backups from after the point in time, including the tail-log backup, are still on the share.`,
             run: async (ctx) => {
                 const files = planFiles(ctx);
                 const moves = ctx.state.moves?.primary ?? (await placeInPlace(primaryServer, db.name, files.full));
                 ctx.save({ moves: { ...(ctx.state.moves ?? {}), primary: moves } });
-                const r = await restoreToMoment(ctx, { key: 'primary', server: primaryServer, name: db.name, files, at, moves, replace: true, priority: true });
+                const r = await restoreToPointInTime(ctx, { key: 'primary', server: primaryServer, name: db.name, files, at, moves, replace: true, priority: true });
                 ctx.save({ stoppedAt: r.position, usedLogIds: r.logIds });
                 return `${r.logIds.length} log backup(s) restored; stopped at LSN ${r.position}`;
             },
@@ -445,7 +450,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
         },
         {
             name: 'secondaries',
-            label: 'Restore the secondaries to the same moment',
+            label: 'Restore the secondaries to the same point in time',
             guidance: `${db.name} is online on ${primaryServer.name}. Resume to try the secondaries again; a secondary that cannot be restored is marked for reinitializing.`,
             run: (ctx) => rollbackSecondaries(ctx, db, at),
         },
@@ -467,7 +472,7 @@ async function rollbackSecondaries(ctx, db, at) {
     const lines = [];
     const needsReseed = (r, why) => {
         databases.updateReplica(db.id, r.server_id, { chain_state: 'needs_reseed', chain_reason: `After the rollback to ${at}: ${why}` });
-        events.add('error', 'restore', `${r.server_name} could not be restored to the moment ${db.name} was rolled back to (${why}). Reinitialize it (Reinitialize).`, {
+        events.add('error', 'restore', `${r.server_name} could not be restored to the point in time ${db.name} was rolled back to (${why}). Reinitialize it (Reinitialize).`, {
             databaseId: db.id,
             serverId: r.server_id,
             operationId: ctx.op.id,
@@ -485,7 +490,7 @@ async function rollbackSecondaries(ctx, db, at) {
                 if (!health.getHealth(server.id)?.ok) return { r, ok: false, why: `${server.name} is unreachable` };
                 try {
                     const moves = await placeInPlace(server, db.name, files.full);
-                    const res = await restoreToMoment(ctx, { key, server, name: db.name, files, at, moves, replace: true, logIds: ctx.state.usedLogIds, priority: true });
+                    const res = await restoreToPointInTime(ctx, { key, server, name: db.name, files, at, moves, replace: true, logIds: ctx.state.usedLogIds, priority: true });
                     const l = await inspect.dbRestoreState(server.id, db.name);
                     const off = lineageProblem({ position: l?.position, forkGuid: l?.forkGuid, lineage });
                     if (off) return { r, ok: false, why: off };
@@ -505,7 +510,7 @@ async function rollbackSecondaries(ctx, db, at) {
             }),
     );
     for (const x of results) {
-        if (x.ok) lines.push(`${x.r.server_name}: restored to the moment (${x.note}); it continues from the next log backup`);
+        if (x.ok) lines.push(`${x.r.server_name}: restored to the point in time (${x.note}); it continues from the next log backup`);
         else needsReseed(x.r, x.why);
     }
     return lines.join('; ') || 'No secondaries';
@@ -515,13 +520,13 @@ async function rollbackSecondaries(ctx, db, at) {
 
 /**
  * Starts a point-in-time restore.
- *   mode 'copy':     { at, targetServerId, newName }
+ *   mode 'copy':     { at, targetServerId, newName } (at: an ISO time, or 'now')
  *   mode 'rollback': { at, confirm } (confirm must be the database name)
  */
 export async function startPointInTime(databaseId, { mode, at, targetServerId, newName, confirm, actor = null }) {
     if (!MODES.includes(mode)) throw fail(400, `mode must be one of ${MODES.join(', ')}`);
     const range = restoreRange(databaseId);
-    const moment = checkMoment(range, at, { mode });
+    const stopAt = checkPointInTime(range, at, { mode });
     const { db, primaryServer } = managedDb(databaseId);
 
     if (mode === 'copy') {
@@ -536,10 +541,10 @@ export async function startPointInTime(databaseId, { mode, at, targetServerId, n
         // SQL Server compares names without case. The snapshot is only a fallback.
         const existing = await inspect.dbRestoreState(target.id, name).catch(() => health.dbState(target.id, name));
         if (existing) throw fail(409, `A database named ${name} already exists on ${target.name}`);
-        const params = { mode, at: moment, targetServerId: target.id, newName: name };
+        const params = { mode, at: stopAt, targetServerId: target.id, newName: name };
         const stepDefs = copySteps({ db, target, params });
         const operation = createOperation({ type: 'pitr_copy', databaseId: db.id, serverId: target.id, params, stepDefs, createdBy: actor });
-        events.add('info', 'restore', `Restoring a copy of ${db.name} as it was at ${moment}: ${name} on ${target.name}`, {
+        events.add('info', 'restore', `Restoring a copy of ${db.name} as it was at ${stopAt}: ${name} on ${target.name}`, {
             databaseId: db.id,
             serverId: target.id,
             operationId: operation.id,
@@ -549,11 +554,11 @@ export async function startPointInTime(databaseId, { mode, at, targetServerId, n
     }
 
     if (confirm !== db.name) throw fail(400, `Type the database name (${db.name}) to confirm the rollback`);
-    const params = { mode, at: moment, primaryServerId: primaryServer.id };
+    const params = { mode, at: stopAt, primaryServerId: primaryServer.id };
     const holder = lockHolder(db);
     const stepDefs = rollbackSteps({ db, primaryServer, params, holder });
     const operation = createOperation({ type: 'pitr_rollback', databaseId: db.id, serverId: primaryServer.id, params, stepDefs, createdBy: actor });
-    events.add('warn', 'restore', `Rolling ${db.name} back to ${moment} on ${primaryServer.name} and its secondaries`, {
+    events.add('warn', 'restore', `Rolling ${db.name} back to ${stopAt} on ${primaryServer.name} and its secondaries`, {
         databaseId: db.id,
         serverId: primaryServer.id,
         operationId: operation.id,

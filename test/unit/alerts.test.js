@@ -55,6 +55,18 @@ test('once, then a reminder per interval, then once resolved', () => {
     assert.deepEqual(h.step(gone + 2 * MIN, []), [], 'resolved is sent once');
 });
 
+test('a warning that becomes an error is sent again at once; one that eases back is not', () => {
+    const h = harness();
+    const disk = (severity) => cond('disk:2:/data', `/data is low (${severity})`, severity);
+    h.step(T0, [disk('warn')]);
+    assert.deepEqual(h.step(T0 + MIN, [disk('warn')]), ['new:disk:2:/data']);
+    assert.deepEqual(h.step(T0 + 2 * MIN, [disk('error')]), ['new:disk:2:/data'], 'worse: not at the next reminder');
+    assert.equal(h.rows.get('disk:2:/data').severity, 'error');
+    assert.deepEqual(h.step(T0 + 3 * MIN, [disk('error')]), []);
+    assert.deepEqual(h.step(T0 + 4 * MIN, [disk('warn')]), [], 'better: nothing to send');
+    assert.equal(h.rows.get('disk:2:/data').severity, 'warn');
+});
+
 test('a restart (fresh memo) re-sends nothing that is already active and notified', () => {
     const h = harness();
     h.step(T0, [cond('server:2')]);
@@ -325,5 +337,46 @@ test('restore and lag alerts on a server whose setup script is out of date are l
     assert.ok(c.has(`restore:${big.id}:${s3.id}`), 'once the setup is fixed, a failed restore counts again until one succeeds');
     health.forget(s1.id);
     health.forget(s3.id);
+    closeDb();
+});
+
+test('disk space: a low volume and a low backup share alert, amber as a warning and red as an error', async () => {
+    const crypto = await import('node:crypto');
+    const { openDb, closeDb } = await import('../../src/store/db.js');
+    const servers = await import('../../src/store/repos/servers.js');
+    const health = await import('../../src/engine/health.js');
+    const diskSpace = await import('../../src/engine/disk-space.js');
+    const { setEngineConfig } = await import('../../src/engine/context.js');
+    const { collectConditions } = await import('../../src/notify/alerts.js');
+    const GB = 1024 ** 3;
+    openDb(':memory:');
+    setEngineConfig({ publicUrl: 'http://mo.test', backupRoot: '/backup' });
+    const s1 = servers.create(servers.validate({ name: 'sql1', host: 'sql1', username: 'u', password: 'p', sql_backup_root: '/b' }), crypto.randomBytes(32));
+    health._setForTests(s1.id, {
+        ok: true,
+        databases: [],
+        volumes: [
+            { mount: '/data', total: 100 * GB, free: 50 * GB, databases: ['Sales'] },
+            { mount: '/logs', total: 100 * GB, free: 8 * GB, databases: ['Sales', 'HR'] },
+            { mount: '/temp', total: 100 * GB, free: 1 * GB, databases: ['tempdb', 'a', 'b', 'c', 'd'] },
+        ],
+    });
+    diskSpace._setForTests('/backup', { total: 1000 * GB, free: 20 * GB });
+
+    const c = collectConditions();
+    assert.equal(c.has(`disk:${s1.id}:/data`), false, 'enough free space');
+    assert.equal(c.get(`disk:${s1.id}:/logs`).severity, 'warn');
+    assert.equal(c.get(`disk:${s1.id}:/logs`).message, 'On sql1, /logs has 8.0 GB free of 100 GB (8%). It holds files of Sales and HR: when it is full, they cannot grow, and restores there fail.');
+    assert.equal(c.get(`disk:${s1.id}:/temp`).severity, 'error');
+    assert.match(c.get(`disk:${s1.id}:/temp`).message, /files of tempdb, a, b and 2 more:/);
+    assert.equal(c.get(`disk:${s1.id}:/temp`).serverId, s1.id);
+    assert.equal(c.get('share:/backup').severity, 'error');
+    assert.match(c.get('share:/backup').message, /^The backup share \(\/backup\) has 20 GB free of 1000 GB \(2%\)\. When it is full, backups fail/);
+
+    health._setForTests(s1.id, { ok: false, error: 'down', databases: [], volumes: null });
+    assert.equal([...collectConditions().keys()].some((k) => k.startsWith('disk:')), false, 'an unreachable server only alerts as unreachable');
+
+    diskSpace._setForTests('/backup', null);
+    health.forget(s1.id);
     closeDb();
 });

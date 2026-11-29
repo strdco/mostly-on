@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import { openDb, closeDb } from '../../src/store/db.js';
 import * as servers from '../../src/store/repos/servers.js';
 import * as databases from '../../src/store/repos/databases.js';
-import { autoManagePlan } from '../../src/engine/auto-manage.js';
+import { autoManagePlan, runPass, pendingDrop, pendingDropAt, _reset } from '../../src/engine/auto-manage.js';
+import * as health from '../../src/engine/health.js';
 import { retentionPlan } from '../../src/engine/chain.js';
 import { setLogLevel } from '../../src/log.js';
 
@@ -66,6 +67,33 @@ test('a database gone from its server is dropped after the grace period, unless 
 
     const busy = plan({ managed: [db(1, 'Gone', { busy: true })], live: [], missingSince: new Map([[1, NOW - 31 * MIN]]) });
     assert.deepEqual(busy.drop, [], 'waits for a running operation');
+});
+
+test('while a database is gone, a pass says when Mostly-On stops managing it (the Overview shows it as dropped)', async () => {
+    openDb(':memory:');
+    _reset();
+    const s1 = servers.create(servers.validate({ name: 'sql1', host: 'sql1', username: 'u', password: 'p', sql_backup_root: '/b' }), crypto.randomBytes(32));
+    servers.setAutoManage(s1.id, { autoManage: true, shipTo: null });
+    const t = databases.manage({ name: 'Tenant', familyGuid: null, primaryServerId: s1.id });
+    const there = { name: 'Tenant', state: 'ONLINE', familyGuid: null, isInStandby: false };
+    try {
+        health._setForTests(s1.id, { ok: true, databases: [there] });
+        await runPass(s1.id, { now: NOW });
+        assert.equal(pendingDropAt(t.id), null);
+
+        health._setForTests(s1.id, { ok: true, databases: [] });
+        await runPass(s1.id, { now: NOW });
+        await runPass(s1.id, { now: NOW + 5 * MIN });
+        assert.equal(pendingDrop(t.id), true);
+        assert.equal(pendingDropAt(t.id), NOW + 30 * MIN, 'counted from when it was first seen gone');
+
+        health._setForTests(s1.id, { ok: true, databases: [there] });
+        await runPass(s1.id, { now: NOW + 10 * MIN });
+        assert.equal(pendingDropAt(t.id), null, 'back');
+    } finally {
+        health.forget(s1.id);
+        _reset();
+    }
 });
 
 test('stopping by a person, and by a drop, are told apart; managing again clears it', () => {

@@ -1,6 +1,7 @@
-import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag } from '../dom.js';
+import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
 import { stateText, stateBadge, chainBadge } from './overview.js';
+import { spaceLevel, spaceText, spaceShort, SPACE_RULE } from './space.js';
 
 /** host:port, or host\INSTANCE for a named instance. */
 export function serverAddress(s) {
@@ -376,6 +377,33 @@ const isSystem = (d) => d?.databaseId != null && [1, 3, 4].includes(d.databaseId
  * (roles) link to their page and show their role; the rest say "unmanaged".
  * State, recovery model and access come from the server's last health check.
  */
+const SPACE_WORDS = { ok: 'enough', warn: 'low', err: 'very low' };
+
+/** Free space as a badge: green, amber or red against the limits (public/views/space.js). */
+function spaceBadge(v, text = spaceShort(v)) {
+    const level = spaceLevel(v);
+    return tipBadge(text, level ?? '', `Free space is ${SPACE_WORDS[level] ?? 'unknown'}. ${SPACE_RULE}`);
+}
+
+/** Free space where the server keeps database files: one row per volume (on Linux, per folder). */
+function diskSpaceSection(hh) {
+    if (!hh?.ok) return h('p.muted', 'Not available while the server is unreachable.');
+    if (!hh.volumes) return h('p.muted', 'Mostly-On cannot read free disk space on this server yet. It needs the VIEW SERVER STATE permission, which the setup script grants.');
+    const names = (list) => (list.length > 6 ? `${list.slice(0, 6).join(', ')}, and ${list.length - 6} more` : list.join(', '));
+    return dataTable({
+        caption: 'Disk space',
+        rows: hh.volumes,
+        empty: 'No database files found.',
+        rowClass: (v) => ({ warn: 'row-warn', err: 'row-err' })[spaceLevel(v)] ?? null,
+        columns: [
+            { label: 'Volume', header: true, cell: (v) => h('span.mono', v.mount) },
+            { label: 'Size', num: true, cell: (v) => formatBytes(v.total) },
+            { label: 'Free', cell: (v) => spaceBadge(v) },
+            { label: 'Databases', cell: (v) => names(v.databases) },
+        ],
+    });
+}
+
 function serverDatabasesTable(roles, hh) {
     const key = (name) => name.toLowerCase(); // SQL Server names ignore case by default
     const live = new Map((hh?.ok ? hh.databases : []).map((d) => [key(d.name), d]));
@@ -603,7 +631,12 @@ export function serverDetailView(id) {
                     h('dt', 'Platform'), h('dd', platformOf(hh?.info?.host)?.long ?? '–'),
                     h('dt', 'Edition'), h('dd', s.edition || '–'),
                     h('dt', 'Backup path (SQL Server)'), h('dd.mono', s.sql_backup_root),
-                    h('dt', 'Backup path (Mostly-On)'), h('dd.mono', s.controller_backup_root || `${info.backupRoot ?? 'BACKUP_ROOT'} (default)`),
+                    h('dt', 'Backup path (Mostly-On)'),
+                    h(
+                        'dd',
+                        h('span.mono', s.controller_backup_root || `${info.backupRoot ?? 'BACKUP_ROOT'} (default)`),
+                        s.share?.total ? [' ', spaceBadge(s.share, spaceText(s.share))] : null,
+                    ),
                     h('dt', 'Default data path'), h('dd.mono', s.default_data_path || '–'),
                     h('dt', 'Default log path'), h('dd.mono', s.default_log_path || '–'),
                     h('dt', 'Default backup path'), h('dd', defaultBackupPathCell(s)),
@@ -626,6 +659,8 @@ export function serverDetailView(id) {
                 hh?.setup?.login ? h('span.muted', `Mostly-On uses the SQL Server login "${hh.setup.login}".`) : null,
             ),
             h('p', h(hh?.setup?.ready ? 'a.button' : 'a.button.primary', { href: `/api/servers/${id}/setup-script`, download: '' }, 'Download setup script')),
+            h('h2', 'Disk space'),
+            diskSpaceSection(hh),
             h('h2', 'Databases on this server'),
             serverDatabasesTable(roles, hh),
             hh && !hh.ok ? h('p.muted', 'The server is unreachable, so only the databases Mostly-On manages are listed.') : null,

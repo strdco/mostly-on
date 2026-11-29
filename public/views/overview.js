@@ -1,9 +1,11 @@
-import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip } from '../dom.js';
+import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip, formatTime } from '../dom.js';
 import { get, post } from '../api.js';
 import { activeAlertsCallout } from './alerts.js';
 import { stopManagingBlocker, stopManagingDialog } from './database.js';
 import { lagLimits, delayText, restoresPaused } from './lag.js';
 import { describeSchedule } from './schedule.js';
+import { unmanagedHealth, unmanagedNotApplicable, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
+import { spaceLevel, spaceShort, SPACE_RULE } from './space.js';
 
 // As in engine/backup-rules.js (the dashboard does not import engine code).
 const ONLY_FULL_MASTER = 'Mostly-On takes only full backups of master, and of databases in SIMPLE or BULK_LOGGED recovery.';
@@ -243,6 +245,31 @@ export function lastBackupBadge(d, type) {
     return ageBadge(at, expectedMinutes(s));
 }
 
+/**
+ * An unmanaged database's "Last FULL/DIFF/LOG" cell, from msdb (any tool took it), without
+ * colour: there is no schedule to measure it against (its Health chip says when backups are missing).
+ */
+function unmanagedBackupBadge(d, type) {
+    if (!d.backups_checked_at) return null; // msdb not read yet
+    const b = d.latest[type];
+    const why = unmanagedNotApplicable(d, type);
+    if (!b) return why ? tipBadge('n/a', '', why) : badge('never');
+    return tipBadge(ago(b.backup_finish), '', [`${type} backup taken `, timeTag(b.backup_finish), b.device ? [', to ', h('code', b.device)] : null, '.']);
+}
+
+/** What an unmanaged database's backup chip means, and what to do about it. */
+function unmanagedHelp(d, x) {
+    const history = `SQL Server's backup history on ${d.server_name}`;
+    if (x.label === 'no log backups') {
+        return (
+            `${d.name} is in FULL recovery, so its log file keeps growing until a log backup is taken, and ${history} shows no log backups from the last ${RECENT_LOG_HOURS} hours. ` +
+            'Configure tool that manages it to take log backups too, switch it to SIMPLE recovery, or set Mostly-On to back it up.'
+        );
+    }
+    const none = x.kind === 'err' ? 'shows no backup of it at all' : `shows no full or differential backup of it from the last ${RECENT_BACKUP_DAYS} days`;
+    return `Mostly-On does not manage ${d.name}, and ${history} ${none}, from any tool. If another tool should back it up, check that tool; or configure Mostly-On to manage it.`;
+}
+
 export function expectedMinutes(schedule) {
     if (!schedule?.enabled) return null;
     if (schedule.kind === 'interval') return schedule.interval_minutes;
@@ -251,18 +278,59 @@ export function expectedMinutes(schedule) {
 }
 
 /**
- * Overall health of one database row: 'ok' | 'warn' | 'err', with the reasons
- * in words (colour is never the only signal).
+ * The volumes on a server (from /api/servers) that are low on free space, each with its
+ * level ('warn' | 'err'; public/views/space.js); only those holding dbName's files, if given.
  */
-export function dbHealth(d, alerts, thresholdMinutes) {
+export function lowVolumes(server, dbName = null) {
+    return (server?.health?.volumes ?? [])
+        .filter((v) => !dbName || v.databases.includes(dbName))
+        .map((v) => ({ ...v, level: spaceLevel(v) }))
+        .filter((v) => v.level === 'warn' || v.level === 'err');
+}
+
+const DISK_HELP =
+    'Little free space is left where the files of this database are. When a volume is full, the database cannot grow, so changes to it fail, and restores on a secondary stop. ' +
+    `${SPACE_RULE} Every volume is listed on its server's page.`;
+
+/** The "dropped" chip's tooltip: what happens to a database gone from a server that manages its databases automatically. */
+function droppedHelp(d) {
+    const srv = d.primary?.server_name ?? 'its server';
+    const secondaries = d.replicas.filter((r) => r.role === 'secondary').map((r) => r.server_name);
+    const what = d.primary?.live ? `was dropped on ${srv}, and the database with that name there now is a new one` : `is gone from ${srv}`;
+    return (
+        `${d.name} ${what}. ${srv} manages its databases automatically, so this was most likely done on purpose: Mostly-On takes no backups of it and raises no alerts for it. ` +
+        `If it is not back by ${formatTime(d.pending_drop_at).slice(0, 16)} (restored from its backups, say), Mostly-On stops managing it` +
+        `${secondaries.length ? ` and drops its secondary copies (on ${secondaries.join(', ')})` : ''}. Its backup files are kept until retention removes them.`
+    );
+}
+
+/**
+ * Overall health of one database row: 'ok' | 'warn' | 'err', with the reasons
+ * in words (colour is never the only signal), and help for a label that needs
+ * explaining. servers (/api/servers): for the free space where its files are.
+ * When that is the only problem, the label says "disk space" instead of
+ * "warning" or "error".
+ */
+export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
+    // Gone from a server that manages its databases automatically: no alerts, no backups, and
+    // nothing else about it matters any more. Until Mostly-On stops managing it, it says so.
+    if (d.pending_drop_at) {
+        const left = Math.round((new Date(d.pending_drop_at).getTime() - Date.now()) / 1000);
+        const where = d.primary?.live ? `dropped and created again on ${d.primary.server_name}` : `gone from ${d.primary?.server_name}`;
+        return { kind: 'warn', label: 'dropped', help: droppedHelp(d), reasons: [`${where}: no longer managed ${left > 0 ? `in ${formatDuration(left)}` : 'shortly'}`] };
+    }
     const reasons = [];
     let level = 0;
-    const flag = (lvl, text) => {
+    let onlyDisk = true;
+    const flag = (lvl, text, { disk = false } = {}) => {
         level = Math.max(level, lvl);
         reasons.push(text);
+        if (!disk) onlyDisk = false;
     };
     if (!d.primary) flag(2, 'no primary');
     else if (d.primary.live && (d.primary.live.state !== 'ONLINE' || d.primary.live.isInStandby)) flag(2, `primary is ${stateText(d.primary.live, 'primary')}`);
+    // Its server answers, but the database is not there (dropped or renamed). Not during a failover or reinitialize.
+    else if (!d.primary.live && d.primary.reachable && !d.busy.includes('exclusive')) flag(2, `not found on ${d.primary.server_name}`);
     // A log-shipped database out of FULL recovery gets no log backups (an alert says what to do).
     if (!d.backup_only && d.recovery_model && d.recovery_model !== 'FULL') flag(d.recovery_model === 'SIMPLE' ? 2 : 1, `in ${d.recovery_model} recovery: no log backups`);
     for (const r of d.replicas) {
@@ -292,7 +360,14 @@ export function dbHealth(d, alerts, thresholdMinutes) {
     if (d.foreignLogBackups) flag(d.backup_only ? 1 : 2, 'log backup taken outside Mostly-On');
     const mine = alerts.filter((a) => a.database_id === d.id);
     if (mine.length) flag(mine.some((a) => a.severity === 'error') ? 2 : 1, `${mine.length} active alert${mine.length === 1 ? '' : 's'}`);
-    return { kind: ['ok', 'warn', 'err'][level], label: ['healthy', 'warning', 'error'][level], reasons };
+    // Free space where its files are, on each of its servers.
+    for (const r of d.replicas) {
+        for (const v of lowVolumes(servers.find((s) => s.id === r.server_id), d.name)) {
+            flag(v.level === 'err' ? 2 : 1, `on ${r.server_name}, ${v.mount} has ${spaceShort(v)}`, { disk: true });
+        }
+    }
+    const disk = level && onlyDisk;
+    return { kind: ['ok', 'warn', 'err'][level], label: disk ? 'disk space' : ['healthy', 'warning', 'error'][level], help: disk ? DISK_HELP : null, reasons };
 }
 
 // How a database is managed, in words, for the manage control's accessible name.
@@ -344,7 +419,7 @@ export function overviewView() {
         if (mine !== loads) return; // a newer load started meanwhile: its data is fresher
         clear(alertsBox).append(...[activeAlertsCallout(alerts)].filter((x) => x !== null));
         const threshold = settings['alerts.lag_threshold_minutes'];
-        const health = new Map(dbs.map((d) => [d.id, dbHealth(d, alerts, threshold)]));
+        const health = new Map(dbs.map((d) => [d.id, dbHealth(d, alerts, threshold, servers)]));
 
         // One group per server: a log-shipped database under its primary, a
         // backups-only one under its own server, then the databases found
@@ -356,7 +431,7 @@ export function overviewView() {
             return groups.get(key);
         };
         for (const d of dbs) groupFor(d.primary?.server_id ?? null, d.primary?.server_name).managed.push({ managed: true, ...d, server_name: d.server_name ?? d.primary?.server_name });
-        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d });
+        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d, backupHealth: unmanagedHealth(d) });
         // System databases after the others.
         const order = (a, b) => Number(!!a.system) - Number(!!b.system) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
         const sorted = [...groups.values()].sort((a, b) => (a.id == null ? -1 : b.id == null ? 1 : (a.name ?? '').localeCompare(b.name ?? '', undefined, { sensitivity: 'base' })));
@@ -366,18 +441,27 @@ export function overviewView() {
                 caption: 'Databases',
                 groups: sorted.map((g) => ({ header: groupHeader(g), rows: g.managed.sort(order), more: notManaged(g, g.unmanaged.sort(order)) })),
                 empty: 'No databases found on your servers yet. Register a server (Servers page).',
-                rowClass: (d) => (!d.managed ? 'row-unmanaged' : health.get(d.id).kind !== 'ok' ? `row-${health.get(d.id).kind}` : null),
+                rowClass: (d) =>
+                    !d.managed
+                        ? ['row-unmanaged', d.backupHealth && `row-${d.backupHealth.kind}`].filter(Boolean).join(' ')
+                        : health.get(d.id).kind !== 'ok'
+                          ? `row-${health.get(d.id).kind}`
+                          : null,
                 columns: [
                     { label: 'Database', header: true, cell: nameCell },
                     {
                         label: 'Health',
                         cell: (d) => {
-                            if (!d.managed) return null;
+                            if (!d.managed) {
+                                // Only when backups are missing: Mostly-On does not look after it, so it is never "healthy".
+                                const x = d.backupHealth;
+                                return x ? [tipBadge(x.label, x.kind, unmanagedHelp(d, x)), x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null] : null;
+                            }
                             const x = health.get(d.id);
                             // Backups and restores show as icons in their own columns; only the rest needs a line here.
                             const other = busyWithoutIcon(d);
                             return [
-                                badge(x.label, x.kind),
+                                x.help ? tipBadge(x.label, x.kind, x.help) : badge(x.label, x.kind),
                                 x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null,
                                 other.length ? h('p.running', `Running: ${busyText(other, d.replicas)}`) : null,
                             ];
@@ -412,7 +496,7 @@ export function overviewView() {
                     ...['FULL', 'DIFF', 'LOG'].map((t) => ({
                         label: `Last ${t}`,
                         className: 'col-age',
-                        cell: (d) => (d.managed ? withActivity(lastBackupBadge(d, t), d.busy.includes(t.toLowerCase()) && 'backup', `A ${t} backup is running now`) : null),
+                        cell: (d) => (d.managed ? withActivity(lastBackupBadge(d, t), d.busy.includes(t.toLowerCase()) && 'backup', `A ${t} backup is running now`) : unmanagedBackupBadge(d, t)),
                     })),
                 ],
             }),
@@ -425,6 +509,15 @@ export function overviewView() {
         const s = g.server;
         const name = s ? h('a.group-name', { href: `#/servers/${g.id}` }, g.name) : h('span.group-name', g.name);
         const problem = !s ? null : !s.enabled ? badge('disabled') : s.health && !s.health.ok ? badge('unreachable', 'err') : null;
+        // Low free space anywhere it keeps database files (tempdb and unmanaged databases too).
+        const low = lowVolumes(s);
+        const disk = low.length
+            ? tipBadge('disk space', low.some((v) => v.level === 'err') ? 'err' : 'warn', [
+                  `Little free space on ${s.name}: `,
+                  low.map((v) => `${v.mount} has ${spaceShort(v)}`).join('; '),
+                  `. When a volume is full, the databases on it cannot grow, and restores there fail. ${SPACE_RULE}`,
+              ])
+            : null;
         const shipTo = s?.auto_manage ? g.servers.find((x) => x.id === s.ship_to_server_id) : null;
         const auto = s?.auto_manage
             ? tipBadge(
@@ -435,15 +528,22 @@ export function overviewView() {
                       ' Change it on the server page.',
               )
             : null;
-        return [name, problem ? [' ', problem] : null, auto ? [' ', auto] : null];
+        return [name, problem ? [' ', problem] : null, disk ? [' ', disk] : null, auto ? [' ', auto] : null];
     }
 
-    /** The databases found on a server that Mostly-On does not manage: rows of their own, hidden until shown, with their names in the toggle. */
+    /**
+     * The databases found on a server that Mostly-On does not manage: rows of their own, hidden until shown,
+     * with their names in the toggle, and how many need backups (the list starts closed).
+     */
     function notManaged(g, list) {
         const names = list.map((d) => d.name);
         const shown = names.length > 6 ? `${names.slice(0, 6).join(', ')}, …` : names.join(', ');
+        const flagged = list.filter((d) => d.backupHealth);
+        const need = flagged.length
+            ? [' ', badge(`${flagged.length} ${flagged.length === 1 ? 'needs' : 'need'} backups`, flagged.some((d) => d.backupHealth.kind === 'err') ? 'err' : 'warn')]
+            : null;
         return {
-            summary: [`Not managed (${list.length})`, h('span.names', `: ${shown}`)],
+            summary: [`Not managed (${list.length})`, h('span.names', `: ${shown}`), need],
             rows: list,
             open: openLists.has(g.key),
             onToggle: (open) => (open ? openLists.add(g.key) : openLists.delete(g.key)),

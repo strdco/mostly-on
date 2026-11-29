@@ -15,7 +15,7 @@ import * as serversRepo from '../store/repos/servers.js';
 import { log } from '../log.js';
 
 /** The helper procedure version this controller needs (helper_version() in the script). */
-export const HELPER_VERSION = 7;
+export const HELPER_VERSION = 8;
 
 // The helpers that back up or restore, and so count against a server's limit.
 const WORK = new Set(['take_backup', 'restore_database', 'restore_log', 'recover']);
@@ -67,7 +67,7 @@ export function restoreDatabase({ db, path, moves = [], replace = false, mustNot
 
 /**
  * RESTORE LOG, NORECOVERY or (with undo) STANDBY; disconnects readers first.
- * stopAt (point in time): a Date whose UTC fields are the moment in the local
+ * stopAt (point in time): a Date whose UTC fields are the point in time in the local
  * time of the server that wrote the log (chain.stopAtLocal()).
  */
 export function restoreLog({ db, path, undo = null, stopAt = null }) {

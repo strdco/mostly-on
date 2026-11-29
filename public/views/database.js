@@ -426,13 +426,13 @@ function offsetText(minutes) {
     return `UTC${minutes < 0 ? '−' : '+'}${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 }
 
-/** The same moment on a server's clock, e.g. "2026-11-21 13:15:00 (UTC+00:00)". */
+/** The same point in time on a server's clock, e.g. "2026-11-21 13:15:00 (UTC+00:00)". */
 function serverClock(d, offsetMinutes) {
     const s = new Date(d.getTime() + offsetMinutes * 60_000).toISOString();
     return `${s.slice(0, 10)} ${s.slice(11, 19)} (${offsetText(offsetMinutes)})`;
 }
 
-/** A default name for a copy: Sales_20261121_1415 (the moment, local time). */
+/** A default name for a copy: Sales_20261121_1415 (the point in time, local time). */
 function copyName(db, d) {
     return `${db.name}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`.slice(0, 100);
 }
@@ -447,7 +447,7 @@ async function pointInTimeDialog(db) {
     const until = range.untilNow ? new Date(range.now) : new Date(range.to ?? range.from);
     const primaryName = range.primary.name;
 
-    const moment = h('input', {
+    const atInput = h('input', {
         type: 'datetime-local',
         name: 'at',
         step: 1,
@@ -456,23 +456,57 @@ async function pointInTimeDialog(db) {
         max: localInputValue(until),
         value: localInputValue(new Date(Math.max(from.getTime(), until.getTime() - 15 * 60_000))),
     });
-    // The moment on the primary's clock, when it differs from this browser's. Not a live
+    const atField = field(
+        `Restore to (your time, ${offsetText(-new Date().getTimezoneOffset())})`,
+        atInput,
+        `Date and time, to the second, or drag the slider below.${range.untilNow ? ' Its last stop is Now: everything up to when you click Restore.' : ''}`,
+    );
+    // Now (the slider's last stop): the field says so instead of a time, which would be the time the
+    // dialog was opened, and the restore goes up to when it starts. Clicking it, or typing, picks a time.
+    const nowInput = h('input', { type: 'text', id: `${atInput.id}-now`, value: 'Now', readonly: true, hidden: true, 'aria-describedby': atInput.getAttribute('aria-describedby') });
+    atInput.after(nowInput);
+    let atNow = false;
+    const setNow = (on) => {
+        atNow = on;
+        atInput.hidden = atInput.disabled = on; // disabled: not validated while hidden
+        nowInput.hidden = !on;
+        atField.querySelector('label').htmlFor = on ? nowInput.id : atInput.id;
+    };
+    const pickTime = () => {
+        setNow(false);
+        atInput.value = localInputValue(until);
+        atInput.focus();
+        sync();
+    };
+    nowInput.addEventListener('click', pickTime);
+    nowInput.addEventListener('keydown', (e) => {
+        if (/^[0-9 ]$/.test(e.key) || e.key === 'Backspace' || e.key === 'Delete') {
+            e.preventDefault();
+            pickTime();
+        }
+    });
+    // The point in time on the primary's clock, when it differs from this browser's. Not a live
     // region: dragging the slider would announce it at every step.
     const clock = h('p.small.muted');
-    const chosen = () => (moment.value ? new Date(moment.value) : null);
+    const chosen = () => (atNow ? new Date() : atInput.value ? new Date(atInput.value) : null);
 
-    // A slider over the same range, one step per second, kept in sync with the field.
+    // A slider over the same range, one step per second, kept in sync with the field. While the
+    // backups can reach now, one more stop after the last second: Now.
     const toSec = (d) => Math.floor(d.getTime() / 1000);
-    const slider = h('input.range', { type: 'range', min: toSec(from), max: toSec(until), step: 1, 'aria-label': 'Moment to restore to' });
+    const nowStop = range.untilNow ? toSec(until) + 1 : null;
+    const slider = h('input.range', { type: 'range', min: toSec(from), max: nowStop ?? toSec(until), step: 1, 'aria-label': 'Point in time to restore to' });
     const syncSlider = () => {
         const d = chosen();
-        if (d) slider.value = String(toSec(d));
-        slider.setAttribute('aria-valuetext', d ? formatTime(d.toISOString()) : 'no moment chosen');
+        if (atNow) slider.value = String(nowStop);
+        else if (d) slider.value = String(toSec(d));
+        slider.setAttribute('aria-valuetext', atNow ? 'now' : d ? formatTime(d.toISOString()) : 'no point in time chosen');
         slider.style.setProperty('--control-value', slider.value);
     };
     slider.addEventListener('input', () => {
-        moment.value = localInputValue(new Date(Number(slider.value) * 1000));
-        moment.setCustomValidity('');
+        const v = Number(slider.value);
+        setNow(v === nowStop);
+        if (!atNow) atInput.value = localInputValue(new Date(v * 1000));
+        atInput.setCustomValidity('');
         sync();
     });
     const sliderBlock = h(
@@ -513,12 +547,12 @@ async function pointInTimeDialog(db) {
                 h('li', `Everyone using ${db.name} on ${primaryName} is disconnected, and it accepts no changes until the rollback is done.`),
                 h('li', 'If you might need some of those changes, restore a copy as it is now first, before rolling back.'),
                 secondaries.length
-                    ? h('li', `${secondaries.join(' and ')} ${secondaries.length === 1 ? 'is restored to the same moment and then continues' : 'are restored to the same moment and then continue'} as usual. A secondary that cannot be restored is marked for reinitializing.`)
+                    ? h('li', `${secondaries.join(' and ')} ${secondaries.length === 1 ? 'is restored to the same point in time and then continues' : 'are restored to the same point in time and then continue'} as usual. A secondary that cannot be restored is marked for reinitializing.`)
                     : null,
                 delayed.length
                     ? h(
                           'li',
-                          `${delayed.join(' and ')} ${delayed.length === 1 ? 'is' : 'are'} kept behind on purpose (restore delay), and the rollback brings ${delayed.length === 1 ? 'it' : 'them'} to the same moment too: ` +
+                          `${delayed.join(' and ')} ${delayed.length === 1 ? 'is' : 'are'} kept behind on purpose (restore delay), and the rollback brings ${delayed.length === 1 ? 'it' : 'them'} to the same point in time too: ` +
                               `the older data ${delayed.length === 1 ? 'it shows' : 'they show'} now is replaced. To keep that view, restore a copy as it was then first.`,
                       )
                     : null,
@@ -539,13 +573,13 @@ async function pointInTimeDialog(db) {
         const rollback = modes.querySelector('input[value=rollback]').checked;
         copyGroup.hidden = copyGroup.disabled = rollback;
         rollbackGroup.hidden = rollbackGroup.disabled = !rollback;
-        lost.replaceChildren(d ? timeTag(d.toISOString()) : 'the moment you choose');
+        lost.replaceChildren(d && !atNow ? timeTag(d.toISOString()) : 'the point in time you choose');
         if (d && !nameEdited) nameInput.value = copyName(db, d);
         const offset = range.primary.tz_offset_minutes;
-        clear(clock).append(d && offset != null && offset !== -d.getTimezoneOffset() ? `That is ${serverClock(d, offset)} on ${primaryName}'s clock.` : '');
+        clear(clock).append(d && !atNow && offset != null && offset !== -d.getTimezoneOffset() ? `That is ${serverClock(d, offset)} on ${primaryName}'s clock.` : '');
         syncSlider();
     };
-    moment.addEventListener('input', sync);
+    atInput.addEventListener('input', sync);
     modes.addEventListener('change', sync);
     sync();
 
@@ -557,7 +591,7 @@ async function pointInTimeDialog(db) {
         title: `Restore ${db.name}`,
         fields: [
             h('p', `Mostly-On can restore ${db.name} to `, span),
-            field(`Restore to (your time, ${offsetText(-new Date().getTimezoneOffset())})`, moment, 'Date and time, to the second, or drag the slider below.'),
+            atField,
             sliderBlock,
             clock,
             modes,
@@ -568,9 +602,12 @@ async function pointInTimeDialog(db) {
         onSubmit: (v) => {
             const d = chosen();
             if (!d) throw new Error('Choose the date and time to restore to');
+            if (atNow && v.mode === 'rollback') throw new Error(`Rolling ${db.name} back to now would change nothing. Choose an earlier point in time.`);
+            // Now: the server takes the time when the restore starts.
+            const at = atNow ? 'now' : d.toISOString();
             return v.mode === 'rollback'
-                ? post(`/api/databases/${db.id}/point-in-time`, { mode: 'rollback', at: d.toISOString(), confirm: v.confirm })
-                : post(`/api/databases/${db.id}/point-in-time`, { mode: 'copy', at: d.toISOString(), target_server_id: Number(v.target_server_id), new_name: v.new_name });
+                ? post(`/api/databases/${db.id}/point-in-time`, { mode: 'rollback', at, confirm: v.confirm })
+                : post(`/api/databases/${db.id}/point-in-time`, { mode: 'copy', at, target_server_id: Number(v.target_server_id), new_name: v.new_name });
         },
     });
 }

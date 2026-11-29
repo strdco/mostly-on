@@ -1,5 +1,5 @@
 /*
-    Mostly-On helper procedures, version 7.
+    Mostly-On helper procedures, version 8.
 
     Mostly-On never needs a sysadmin login. Everything that needs high privileges
     (BACKUP, RESTORE, ALTER DATABASE, KILL) happens inside the procedures in the
@@ -99,7 +99,7 @@ CREATE FUNCTION mostly_on.helper_version()
 RETURNS int
 AS
 BEGIN;
-    RETURN 7;
+    RETURN 8;
 END;
 GO
 
@@ -114,6 +114,21 @@ BEGIN;
         FROM mostly_on.settings AS s
         FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
     );
+END;
+GO
+
+-- COMPRESSION where this server can create compressed backups (Enterprise,
+-- Standard and Developer, not Express or Web), else NO_COMPRESSION. Every
+-- edition can restore compressed backups, so one backup chain can mix both,
+-- for example after a failover between a Standard and an Express server. The
+-- server's "backup compression algorithm" setting applies.
+CREATE FUNCTION mostly_on.backup_compression()
+RETURNS nvarchar(14)
+AS
+BEGIN;
+    -- EngineEdition 2: Standard or Web. 3: Enterprise, Developer or Evaluation.
+    IF (CONVERT(int, SERVERPROPERTY(N'EngineEdition')) IN (2, 3) AND CONVERT(nvarchar(128), SERVERPROPERTY(N'Edition')) NOT LIKE N'Web%') RETURN N'COMPRESSION';
+    RETURN N'NO_COMPRESSION';
 END;
 GO
 
@@ -193,7 +208,8 @@ GO
 -- No TRY/CATCH around BACKUP and RESTORE: SQL Server's own error numbers
 -- (3101, 3201, 4305, 4326, 4330 ...) must reach Mostly-On unchanged.
 
--- FULL, DIFF or LOG backup, always CHECKSUM + INIT and never compressed (Express).
+-- FULL, DIFF or LOG backup, always CHECKSUM + INIT, and compressed where this
+-- server can (mostly_on.backup_compression()).
 -- @copy_only makes a FULL that does not affect the backup chain (safety backups).
 CREATE PROCEDURE mostly_on.take_backup
     @db                 sysname,
@@ -212,25 +228,27 @@ EXECUTE mostly_on.check_path @path=@path, @kind='backup';
 
 IF (DB_ID(@db)=1 AND @type!='FULL')
     THROW 50022, N'SQL Server only allows full backups of master.', 1;
-
-IF (@type='FULL' AND @copy_only=0)
-    BACKUP DATABASE @db TO DISK=@path WITH CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
-ELSE IF (@type='FULL' AND @copy_only=1 AND @continue_after_error=0)
-    BACKUP DATABASE @db TO DISK=@path WITH COPY_ONLY, CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
-ELSE IF (@type='FULL' AND @copy_only=1 AND @continue_after_error=1)
-    BACKUP DATABASE @db TO DISK=@path WITH COPY_ONLY, CONTINUE_AFTER_ERROR, CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
-ELSE IF (@type='DIFF')
-    BACKUP DATABASE @db TO DISK=@path WITH DIFFERENTIAL, CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
-ELSE IF (@type='LOG')
-    BACKUP LOG @db TO DISK=@path WITH CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
-ELSE
+IF (@type NOT IN ('FULL', 'DIFF', 'LOG'))
     THROW 50020, N'Unknown backup type.', 1;
+
+-- Only fixed keywords go into the statement; @db, @path, @name and @description
+-- stay parameters. COPY_ONLY and CONTINUE_AFTER_ERROR only apply to a FULL.
+DECLARE @sql nvarchar(max)=
+    CASE WHEN @type='LOG' THEN N'BACKUP LOG @db' ELSE N'BACKUP DATABASE @db' END
+    +N' TO DISK=@path WITH '
+    +CASE WHEN @type='DIFF' THEN N'DIFFERENTIAL, ' ELSE N'' END
+    +CASE WHEN @type='FULL' AND @copy_only=1 THEN N'COPY_ONLY, ' ELSE N'' END
+    +CASE WHEN @type='FULL' AND @copy_only=1 AND @continue_after_error=1 THEN N'CONTINUE_AFTER_ERROR, ' ELSE N'' END
+    +N'CHECKSUM, INIT, '+mostly_on.backup_compression()+N', NAME=@name, DESCRIPTION=@description, STATS=10;';
+
+EXECUTE sys.sp_executesql @sql, N'@db sysname, @path nvarchar(400), @name nvarchar(128), @description nvarchar(255)', @db=@db, @path=@path, @name=@name, @description=@description;
 
 GO
 
 -- The tail-log backup of a failover. 'planned': disconnect everyone
 -- (SINGLE_USER), then BACKUP LOG WITH NORECOVERY, leaving the old primary
 -- waiting to become a secondary. 'forced': best effort on a damaged primary.
+-- Compressed where this server can (mostly_on.backup_compression()).
 CREATE PROCEDURE mostly_on.tail_log
     @db                 sysname,
     @path               nvarchar(400),
@@ -245,17 +263,24 @@ SET NOCOUNT ON;
 EXECUTE mostly_on.check_database @db=@db;
 EXECUTE mostly_on.check_path @path=@path, @kind='backup';
 
+IF (@mode NOT IN ('planned', 'forced'))
+    THROW 50021, N'Unknown tail-log mode.', 1;
+
 IF (@mode='planned') BEGIN;
     DECLARE @sql nvarchar(max)=N'ALTER DATABASE '+QUOTENAME(@db)+N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE;';
     EXECUTE sys.sp_executesql @sql;
-    BACKUP LOG @db TO DISK=@path WITH NORECOVERY, CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
 END;
-ELSE IF (@mode='forced' AND @continue_after_error=0)
-    BACKUP LOG @db TO DISK=@path WITH NO_TRUNCATE, NORECOVERY, CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
-ELSE IF (@mode='forced' AND @continue_after_error=1)
-    BACKUP LOG @db TO DISK=@path WITH NO_TRUNCATE, NORECOVERY, CONTINUE_AFTER_ERROR, CHECKSUM, INIT, NO_COMPRESSION, NAME=@name, DESCRIPTION=@description, STATS=10;
-ELSE
-    THROW 50021, N'Unknown tail-log mode.', 1;
+
+-- Only fixed keywords go into the statement; @db, @path, @name and @description
+-- stay parameters. CONTINUE_AFTER_ERROR only applies to a forced one.
+DECLARE @backup nvarchar(max)=
+    N'BACKUP LOG @db TO DISK=@path WITH '
+    +CASE WHEN @mode='forced' THEN N'NO_TRUNCATE, ' ELSE N'' END
+    +N'NORECOVERY, '
+    +CASE WHEN @mode='forced' AND @continue_after_error=1 THEN N'CONTINUE_AFTER_ERROR, ' ELSE N'' END
+    +N'CHECKSUM, INIT, '+mostly_on.backup_compression()+N', NAME=@name, DESCRIPTION=@description, STATS=10;';
+
+EXECUTE sys.sp_executesql @backup, N'@db sysname, @path nvarchar(400), @name nvarchar(128), @description nvarchar(255)', @db=@db, @path=@path, @name=@name, @description=@description;
 
 GO
 
@@ -332,7 +357,7 @@ GO
 
 -- RESTORE LOG WITH NORECOVERY, or STANDBY (readable copy) when @undo is given.
 -- Anyone using a readable copy is disconnected first.
--- @stop_at (point-in-time restore, always NORECOVERY): stop at that moment, in
+-- @stop_at (point-in-time restore, always NORECOVERY): stop at that point in time, in
 -- the local time of the server that wrote the log. STOPAT takes a string, not
 -- a datetime2 variable.
 CREATE PROCEDURE mostly_on.restore_log

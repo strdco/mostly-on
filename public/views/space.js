@@ -1,0 +1,44 @@
+// When free disk space counts as low: the backup share (read by the controller)
+// and the volumes holding each server's data and log files. Shared by the
+// dashboard and the alerts (notify/alerts.js), so they always agree.
+//
+// Amber below the larger of 10 GB and 10% free, red below the larger of 2 GB
+// and 5% free. On a small volume the GB floors would mean "always amber", so
+// amber never starts above half the volume free, and red never above a quarter.
+import { formatBytes } from '../dom.js';
+
+const GB = 1024 ** 3;
+
+/** The free bytes below which a volume of `total` bytes is amber (warn) and red (err). */
+export function spaceLimits(total) {
+    return {
+        warn: Math.min(Math.max(10 * GB, total * 0.1), total * 0.5),
+        err: Math.min(Math.max(2 * GB, total * 0.05), total * 0.25),
+    };
+}
+
+/** 'ok' | 'warn' | 'err' for { total, free } in bytes; null when unknown. */
+export function spaceLevel(v) {
+    if (!v?.total || v.free == null) return null;
+    const l = spaceLimits(v.total);
+    return v.free < l.err ? 'err' : v.free < l.warn ? 'warn' : 'ok';
+}
+
+const pct = (v) => {
+    const p = (v.free / v.total) * 100;
+    return p < 1 ? `${p.toFixed(1)}%` : `${Math.round(p)}%`;
+};
+
+/** "8.2 GB free of 100 GB (8%)" */
+export function spaceText(v) {
+    return `${formatBytes(v.free)} free of ${formatBytes(v.total)} (${pct(v)})`;
+}
+
+/** "8.2 GB free (8%)" */
+export function spaceShort(v) {
+    return `${formatBytes(v.free)} free (${pct(v)})`;
+}
+
+/** The limits in words, for tooltips. */
+export const SPACE_RULE =
+    'Amber below 10 GB or 10% free, whichever is larger, and red below 2 GB or 5% free (on a small volume: below half and a quarter free).';

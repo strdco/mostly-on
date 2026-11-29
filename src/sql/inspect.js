@@ -61,6 +61,25 @@ export async function databases(serverId) {
     }));
 }
 
+/**
+ * Free space where the databases' files are: [{ mount, total, free, databases: [names] }],
+ * one per volume (its mount point; on Linux, where SQL Server does not report it, one per folder).
+ */
+export async function volumes(serverId) {
+    const r = await query(serverId, Q.VOLUME_SPACE);
+    const byMount = new Map();
+    for (const row of r.recordset) {
+        const mount = row.volume_mount_point || row.folder;
+        const total = Number(row.total_bytes);
+        const free = Number(row.available_bytes);
+        if (!byMount.has(mount)) byMount.set(mount, { mount, total, free, databases: [] });
+        const v = byMount.get(mount);
+        v.free = Math.min(v.free, free); // folders on one volume, asked a moment apart
+        if (!v.databases.includes(row.name)) v.databases.push(row.name);
+    }
+    return [...byMount.values()];
+}
+
 export async function dbBackupState(serverId, dbName) {
     const r = await query(serverId, Q.DB_BACKUP_STATE, { db: T.sysname(dbName) });
     const d = r.recordset[0];
@@ -163,7 +182,7 @@ export function normalizeBackupset(r) {
         is_copy_only: r.is_copy_only ? 1 : 0,
         has_checksum: r.has_backup_checksums ? 1 : 0,
         is_damaged: !!r.is_damaged,
-        size_bytes: r.backup_size === null ? null : Number(r.backup_size),
+        size_bytes: r.file_size === null ? null : Number(r.file_size),
         first_lsn: r.first_lsn,
         last_lsn: r.last_lsn,
         checkpoint_lsn: r.checkpoint_lsn,
@@ -232,6 +251,21 @@ export async function headerOnly(serverId, sqlPath) {
         firstRecoveryForkGuid: guid(h.FirstRecoveryForkID),
         recoveryForkGuid: guid(h.RecoveryForkID),
         backupType: h.BackupType,
+    }));
+}
+
+/**
+ * The newest backup of each type of every database on a server, by any tool, per
+ * family_guid (also of dropped databases): [{ name, familyGuid, type, backup_finish, device }].
+ */
+export async function latestBackups(serverId) {
+    const r = await query(serverId, Q.LATEST_BACKUPS);
+    return r.recordset.map((row) => ({
+        name: row.database_name,
+        familyGuid: guid(row.family_guid),
+        type: TYPE_MAP[row.type],
+        backup_finish: row.backup_finish ? new Date(row.backup_finish).toISOString() : null,
+        device: row.physical_device_name ?? null,
     }));
 }
 

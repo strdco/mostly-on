@@ -195,9 +195,8 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
 
 - **Backups.** Each managed database has a FULL, DIFF and LOG schedule. They follow the default schedules under Settings, unless you create a custom schedule on the database's page. DIFF backups can speed up point-in-time restores for large databases and are disabled by default.
 
-> [!IMPORTANT]
-> Backups are not compressed, in order to maintain compatibility with SQL Server Express Edition.
-
+- **Compression.** Backups are compressed where the SQL Server edition allows: Enterprise, Standard and Developer Edition. Express and Web Edition can't create compressed backups. Every edition can restore both, and a backup chain can mix them, like after a failover between a Standard and an Express server.
+  - On SQL Server 2022 and later, the server's `backup compression algorithm` setting applies. If you set it to `QAT_DEFLATE`, every server that restores those backups needs Intel QAT set up (software mode is enough, but it isn't available on Linux), or its restores will fail with error 17441.
 - At most **2 backup/restore operations run at a time** on each SQL Server. Change this default under Settings (**SQL Servers connections**), or give a server a custom value (server, **More options**).
   - Health checks and other short queries have their own connections and never wait, so a busy server is never reported unreachable.
   - Failovers and rollbacks never wait. A scheduled backup or a restore that is still waiting when a failover or rollback needs its database gives way, and runs again later.
@@ -226,11 +225,13 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   - a backup or restore failed;
   - a backup was taken outside Mostly-On;
   - an old primary is out of sync, or is accepting writes (split brain);
-  - a failover or other operation failed.
+  - a failover or other operation failed;
+  - free space is low on the backup share, or in a server's data drive (see **Disk space** below).
 
   ![With log backups every 15 minutes, a secondary is normally up to 15 minutes old. With an alert threshold of 10 minutes, Mostly-On alerts once it is more than 25 minutes old](docs/images/alert-threshold.png)
 
   Alert state survives restarts, so nothing is sent twice.
+- **Disk space.** Mostly-On watches the free space on the backup share (as the controller sees it) and on each server's data and log volumes (`sys.dm_os_volume_stats`). It turns amber below 10 GB or 10% free, whichever is larger, and red below 2 GB or 5%; on a small volume, at half and a quarter at most. Both raise an alert. On the Overview, a database with files on a low volume shows a **disk space** chip, and so does its server; the server's page lists every volume.
 - **Crash safety.** Every multi-step job (failovers, adding or reinitializing a secondary) is recorded step by step. After a restart, an interrupted job is never continued on its own: the **Operations** page shows exactly where it stopped, what to check, and offers **Resume** or **Mark resolved**.
 
   ![The Operations page with an interrupted "Add secondary" job: steps 1 and 2 done, step 3 (restore the FULL backup on sql3) interrupted at 11 percent, steps 4 and 5 pending, and the buttons Resume and Mark resolved](docs/images/operations-interrupted.png)
@@ -242,7 +243,7 @@ On servers where databases are more frequently created and dropped, **Manage dat
 - **New databases are managed by themselves.** A user database is managed a minute after it appears, so an application has time to set it up (switch it to FULL recovery, for example). Turning it on also manages the user databases already on the server that Mostly-On does not manage yet; the dialog lists them first.
 - **Databases are log-shipped to the server you choose.** A database in FULL recovery gets a secondary once its first FULL backup has completed. Databases not in FULL recovery are backed up only.
 - **Servers are paired.** Configuring sql1 to automatically ship to sql2 will also set sql2 to ship back to sql1. This is relevant in case of a failover, in which case the primary and secondary roles will reverse.
-- **Dropped databases stop being managed.** A managed database that has been gone from its server for 30 minutes (Settings, **Monitoring**) is no longer managed. Backups are kept until the retention policy removes them. A database dropped and created again under the same name counts as a new database.
+- **Dropped databases stop being managed.** A managed database that has been gone from its server for 30 minutes (Settings, **Monitoring**) is no longer managed. Until then, the Overview shows it as **dropped**, with no alerts or backups. Backups are kept until the retention policy removes them. A database dropped and created again under the same name counts as a new database.
 - **What it leaves untouched:** System databases, a database with the name of a log-shipped database on another server (a log-shipped name is taken on every server), and databases you stopped managing yourself (until you manage them again). Databases you manage by hand never get a secondary automatically.
 
 ---
@@ -301,21 +302,21 @@ For server maintenance, you can fail over all log-shipped databases by clicking 
 
 ## Restoring to a point in time
 
-Someone deleted the wrong rows at 14:03? On the database's page, press **Restore…**, pick the date and time (type it to the second, in your browser's time zone, or drag the slider across the restorable range) and choose what to do. The dialog shows the points-in-time you can restore to, depending on the recovery model and what backups are available.
+Someone deleted the wrong rows at 14:03? On the database's page, press **Restore…**, pick the point in time (type the date and time to the second, in your browser's time zone, or drag the slider across the restorable range) and choose what to do. The dialog shows the points in time you can restore to, depending on the recovery model and what backups are available. The slider's last stop is **Now**: the copy then holds every change up to when you press **Restore**, however long the dialog was open.
 
-<img src="docs/images/restore-dialog.png" width="624" alt="The dialog Restore Sales: a date and time field with a slider from the earliest possible moment to now, a choice between restoring a fresh copy and rolling back Sales on all replicas, the server to restore to, and the name of the restored database">
+<img src="docs/images/restore-dialog.png" width="624" alt="The dialog Restore Sales: a date and time field with a slider from the earliest possible point in time to now, a choice between restoring a fresh copy and rolling back Sales on all replicas, the server to restore to, and the name of the restored database">
 
 ### Restore a copy (safe)
 
-Restores the database as it was at that moment as a fresh copy, under a **new name** (for example `Sales_20261121_1403`), on any registered server. The original database is unchanged. Good if you need to look at an old snapshot of the database, then copy data you need back into the live database.
+Restores the database as it was at that point in time as a fresh copy, under a **new name** (for example `Sales_20261121_1403`), on any registered server. The original database is unchanged. Good if you need to look at an old snapshot of the database, then copy data you need back into the live database.
 
 Mostly-On does not back up or manage the copy. Drop it when you are done (`DROP DATABASE [Sales_20261121_1403];`).
 
 ### Roll back the database (destructive)
 
-Puts the managed database itself back to that moment, on the primary and on every secondary. **Every change made after this point-in-time disappears from the database.**
+Puts the managed database itself back to that point in time, on the primary and on every secondary. **Every change made after this point in time disappears from the database.**
 
-The tail-log backup and the other backups from after the point-in-time stay on the file share until retention deletes them. However, the dashboard will only offer point-in-times on the database's *current* branch, so there's no managed way to undo a rollback. **If you might need any of the changes made after the point-in-time, first restore a copy as it is now, then roll it back.**
+The tail-log backup and the other backups from after the point in time stay on the file share until retention deletes them. However, the dashboard will only offer points in time on the database's *current* branch, so there's no managed way to undo a rollback. **If you might need any of the changes made after the point in time, first restore a copy as it is now, then roll it back.**
 
 ![Rolling Sales back to 14:03 at 14:30. The backups after 14:03, up to the tail-log backup at 14:30, become an old branch that stays on the share until retention deletes it but is no longer offered. Sales continues from 14:03 on a new, current branch, and its secondaries follow it.](docs/images/rollback-branches.png)
 
@@ -411,8 +412,8 @@ The integration suite uses those three files too. It starts its own isolated com
 3. Fail back, and get the original owner back.
 4. Stop the primary, fail over without it, and check that shipped rows survived and the unshipped row is lost.
 5. Bring the old primary back, see it flagged out of sync, and reinitialize it.
-6. Restore copies of the database as it was at a moment, from the backups and after a fresh log backup: the row written after the moment is not in the copy, and the original is untouched.
-7. Roll the database back to a moment: the change after it is gone, the tail-log backup that holds it stays on the share, and the secondary continues from the first log backup on the new branch.
+6. Restore copies of the database as it was at a point in time, from the backups and at **Now** (after a fresh log backup): the row written after the point in time is not in the copy, and the original is untouched.
+7. Roll the database back to a point in time: the change after it is gone, the tail-log backup that holds it stays on the share, and the secondary continues from the first log backup on the new branch.
 8. Check that notifications are sent once and not repeated after a controller restart, using the mock Pushover in `docker-compose.test.yml`.
 9. Switch the log-shipped database to BULK_LOGGED recovery: an alert says that it gets no log backups. Back in FULL recovery, shipping catches up and the alert resolves.
 10. Back up master on both servers and a SIMPLE database (backups only): each server gets its own folder, LOG backups are skipped until the database is in FULL recovery, and secondaries and restores are refused.
@@ -442,7 +443,7 @@ This is a mixed list of intentional design choices and possible future improveme
 - **Backups-only databases are never restored by Mostly-On.** Restore them by hand from their `<database>@<server>` folder. Restoring master needs the SQL Server started in single-user mode; see Microsoft's documentation.
 - **model usually gets LOG backups every 5 minutes.** On most editions model is in FULL recovery, so that new databases start in FULL recovery too. Its log backups are tiny; switch its LOG schedule off on its page if you don't want them. Don't switch model to SIMPLE recovery: new databases would start in SIMPLE.
 - **A log-shipped name is taken on every server.** A log-shipped database is one database on every server, so a database with the same name on another server cannot be managed, not even as backups only.
-- **Point-in-time restore and time zones.** SQL Server reads the moment in the local time of the server that wrote the log backup. Mostly-On converts it with that server's current UTC offset, so a moment within the hour around a DST change can be off by an hour; check the copy before relying on it.
+- **Point-in-time restore and time zones.** SQL Server reads the point in time in the local time of the server that wrote the log backup. Mostly-On converts it with that server's current UTC offset, so a point in time within the hour around a DST change can be off by an hour; check the copy before relying on it.
 
 ---
 

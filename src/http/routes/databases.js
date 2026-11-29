@@ -16,8 +16,9 @@ import { lagOf } from '../../engine/restore-loop.js';
 import { restoringNow } from '../../engine/restore.js';
 import { canResume, canResolve } from '../../engine/ops/index.js';
 import { evaluateSoon } from '../../notify/alerts.js';
-import { syncFromHealth } from '../../engine/discovery.js';
+import { syncFromHealth, unmanagedBackups } from '../../engine/discovery.js';
 import { manageDatabase } from '../../engine/manage.js';
+import { pendingDropAt } from '../../engine/auto-manage.js';
 import { publish } from '../../bus.js';
 import { dbFolder } from '../../paths.js';
 import { isBackupOnly, isSystemName, skippedTypes, dbLabel, SYSTEM_DATABASE_IDS, ONLY_FULL_MASTER } from '../../engine/backup-rules.js';
@@ -49,6 +50,7 @@ function summary(db) {
     const backupOnly = isBackupOnly(db);
     const system = primaryLive?.databaseId != null ? SYSTEM_DATABASE_IDS.includes(primaryLive.databaseId) : backupOnly && isSystemName(db.name);
     const recoveryModel = primaryLive?.recoveryModel ?? null;
+    const dropAt = pendingDropAt(db.id);
     return {
         id: db.id,
         name: db.name,
@@ -68,6 +70,8 @@ function summary(db) {
         latest_foreign: backupOnly ? (foreign.list(db.id)[0] ?? null) : null,
         primary,
         replicas,
+        // Gone from its server, which manages its databases automatically: when Mostly-On stops managing it unless it comes back.
+        pending_drop_at: dropAt ? new Date(dropAt).toISOString() : null,
         latest: backups.latestByType(db.id),
         schedules: schedules.list(db.id),
         foreignLogBackups: foreign.unacknowledged(db.id),
@@ -160,7 +164,13 @@ export function databaseRoutes(router) {
         return s;
     });
 
-    router.get('/api/discovered', async (ctx) => databases.discovered({ includeDismissed: ctx.query.include_dismissed === '1' }));
+    // With each database's newest backups from msdb (any tool took them); backups_checked_at null: not read yet.
+    router.get('/api/discovered', async (ctx) =>
+        databases.discovered({ includeDismissed: ctx.query.include_dismissed === '1' }).map((d) => {
+            const b = unmanagedBackups(d.server_id, d.name, d.first_seen_at);
+            return { ...d, latest: b?.latest ?? {}, backups_checked_at: b?.checkedAt ?? null, read_only: !!health.dbState(d.server_id, d.name)?.isReadOnly };
+        }),
+    );
 
     router.post('/api/discovered/dismiss', async (ctx) => {
         const serverId = idParam(ctx.body?.server_id, 'server_id');

@@ -17,6 +17,9 @@
 //   diverged:<db>:<srv>   an old primary holds a diverged copy (reseed it)
 //   split:<db>:<srv>      ... and it is ONLINE and writable (split-brain risk)
 //   op:<id>               a seed, reseed or failover failed or was interrupted
+//   disk:<srv>:<volume>   little free space where a server keeps database files (public/views/space.js:
+//                         warning when amber, error when red)
+//   share:<path>          little free space on the backup share, as the controller sees it (same limits)
 // Database conditions are suppressed while a failover or reseed holds the
 // database (their own failure raises op:<id>), per-database checks on an
 // unreachable server are left to server:<srv>, and restore and lag checks on a
@@ -38,6 +41,8 @@ import { lagOf } from '../engine/restore-loop.js';
 import { isBackupOnly, dbLabel, skippedTypes } from '../engine/backup-rules.js';
 import * as schedules from '../store/repos/schedules.js';
 import { lagLimits } from '../../public/views/lag.js';
+import { spaceLevel, spaceText } from '../../public/views/space.js';
+import * as diskSpace from '../engine/disk-space.js';
 import { engineConfig } from '../engine/context.js';
 import { publish } from '../bus.js';
 import { log } from '../log.js';
@@ -64,6 +69,12 @@ function links() {
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** "Sales, Inventory and HR", or "Sales, Inventory, HR and 4 more". */
+function someNames(names, max = 3) {
+    if (names.length <= max + 1) return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? 'no database');
+    return `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
+}
 
 /**
  * A log-shipped database that left FULL recovery: Mostly-On takes no log
@@ -108,6 +119,35 @@ export function collectConditions() {
                 link: link.server(s.id),
             });
         }
+    }
+
+    // Free disk space: where each reachable server keeps database files, and the backup share.
+    const low = (v) => ({ warn: 'warn', err: 'error' })[spaceLevel(v)] ?? null;
+    for (const s of serversRepo.list()) {
+        if (!reachable.has(s.id)) continue;
+        for (const v of health.getHealth(s.id).volumes ?? []) {
+            const severity = low(v);
+            if (!severity) continue;
+            add({
+                key: `disk:${s.id}:${v.mount}`,
+                kind: 'disk_space',
+                severity,
+                message: `On ${s.name}, ${v.mount} has ${spaceText(v)}. It holds files of ${someNames(v.databases)}: when it is full, they cannot grow, and restores there fail.`,
+                serverId: s.id,
+                link: link.server(s.id),
+            });
+        }
+    }
+    for (const sh of diskSpace.allShares()) {
+        const severity = low(sh);
+        if (!severity) continue;
+        add({
+            key: `share:${sh.path}`,
+            kind: 'disk_space',
+            severity,
+            message: `The backup share (${sh.path}) has ${spaceText(sh)}. When it is full, backups fail and log shipping stops: free up space, shorten retention (Settings), or make the share bigger.`,
+            link: `${link.base}/#/settings`,
+        });
     }
 
     const thresholdMinutes = settings.get('alerts.lag_threshold_minutes');
