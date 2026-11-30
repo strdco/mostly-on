@@ -65,7 +65,7 @@ export function laterForDatabase(databaseId, afterId, types) {
 
 /**
  * @param {{status?:string[], type?:string, databaseId?:number, includeRoutine?:boolean, limit?:number, beforeId?:number}} f
- * "Routine" = scheduled backups that succeeded; hidden by default to keep the list readable.
+ * "Routine" = scheduled backups and scheduled job runs that succeeded; hidden by default to keep the list readable.
  */
 export function list(f = {}) {
     const where = [];
@@ -87,7 +87,7 @@ export function list(f = {}) {
         args.push(f.beforeId);
     }
     if (!f.includeRoutine) {
-        where.push("NOT (type='backup' AND status='succeeded' AND json_extract(params, '$.trigger')='schedule')");
+        where.push("NOT (type IN ('backup', 'job') AND status='succeeded' AND json_extract(params, '$.trigger')='schedule')");
     }
     return getDb()
         .prepare(`SELECT ${COLS} FROM operations ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`)
@@ -120,20 +120,33 @@ export function failedBackups() {
         .all();
 }
 
-/** Top-level non-backup operations (seeds, failovers ...) that failed or were interrupted and are not resolved. */
+/**
+ * Top-level operations (seeds, failovers ...) that failed or were interrupted and are not resolved.
+ * Not backups (they have their own alerts) and not job runs (a job alerts per failed run if asked to).
+ */
 export function needingAttention() {
     return getDb()
-        .prepare(`SELECT ${COLS} FROM operations WHERE type!='backup' AND parent_id IS NULL AND status IN ('failed', 'interrupted') ORDER BY id`)
+        .prepare(`SELECT ${COLS} FROM operations WHERE type NOT IN ('backup', 'job') AND parent_id IS NULL AND status IN ('failed', 'interrupted') ORDER BY id`)
         .all()
         .map(shape);
 }
 
-/** Deletes routine backup operations older than the cutoff. */
+/**
+ * Deletes routine operations older than the cutoff: successful backups, and
+ * successful scheduled job runs (but not a job's last run).
+ */
 export function purgeRoutine(beforeIso) {
-    return getDb()
+    const backups = getDb()
         .prepare(
             `DELETE FROM operations WHERE type='backup' AND status='succeeded' AND finished_at<?
                AND id NOT IN (SELECT operation_id FROM backup_files WHERE operation_id IS NOT NULL AND type!='LOG')`,
         )
         .run(beforeIso).changes;
+    const jobRuns = getDb()
+        .prepare(
+            `DELETE FROM operations WHERE type='job' AND status='succeeded' AND json_extract(params, '$.trigger')='schedule' AND finished_at<?
+               AND id NOT IN (SELECT last_operation_id FROM jobs WHERE last_operation_id IS NOT NULL)`,
+        )
+        .run(beforeIso).changes;
+    return backups + jobRuns;
 }

@@ -11,7 +11,8 @@
 // Short statements use the default 30 s request timeout; BACKUP/RESTORE pass
 // { timeoutMs: 0 } for no timeout. withDedicated() opens a private single
 // connection for batches that must not share a session with anything else
-// (SINGLE_USER + tail-log backup).
+// (SINGLE_USER + tail-log backup). Jobs get a private connection of their own
+// for each run (openJobConnection).
 //
 // All values go in as typed parameters. Callers never interpolate input into
 // SQL text.
@@ -163,6 +164,66 @@ export async function withDedicated(serverId, fn, { connectTimeoutMs = 15000 } =
             /* ignore */
         }
     }
+}
+
+/**
+ * The SET options of a job's connection (set at login): the ones indexed views,
+ * indexes on computed columns, filtered indexes and the xml data type methods
+ * need. XACT_ABORT stays OFF, as in SQL Server Agent and SSMS.
+ */
+export const JOB_SET_OPTIONS = Object.freeze({
+    enableAnsiNull: true,
+    enableAnsiPadding: true,
+    enableAnsiWarnings: true,
+    enableArithAbort: true,
+    enableConcatNullYieldsNull: true,
+    enableQuotedIdentifier: true,
+    enableNumericRoundabort: false,
+    abortTransactionOnError: false,
+});
+
+/**
+ * A private connection for one run of a job (engine/jobs.js), in the job's
+ * database: never one of the pools above, and it does not count toward a
+ * server's limit. Its SET options are JOB_SET_OPTIONS. No request timeout.
+ * The caller closes it, which also ends anything the batch left open.
+ */
+export async function openJobConnection(serverId, database) {
+    const base = poolConfig(loadServer(serverId), { max: 1 });
+    const pool = new sql.ConnectionPool({
+        ...base,
+        database,
+        requestTimeout: 0,
+        options: { ...base.options, ...JOB_SET_OPTIONS },
+    });
+    pool.on('error', () => {});
+    await pool.connect();
+    return pool;
+}
+
+/**
+ * Runs a job's T-SQL as a real batch (not through sp_executesql, so SET and
+ * USE behave as in SSMS). Rows are dropped as they arrive, so a big SELECT
+ * never fills memory. Resolves with the errors SQL Server raised, in order
+ * ([] = none); a cancelled request shows up as an error with code ECANCEL.
+ * @param {{onInfo?:(m:{message:string, number:number, lineNumber:number})=>void, onRequest?:(req:object)=>void}} [opts]
+ *   onRequest: the request, so it can be cancelled (req.cancel()).
+ */
+export async function runJobBatch(pool, text, { onInfo, onRequest } = {}) {
+    const req = new sql.Request(pool);
+    req.stream = true;
+    const errors = [];
+    req.on('error', (err) => errors.push(err));
+    if (onInfo) req.on('info', onInfo);
+    onRequest?.(req);
+    await req.batch(text);
+    return errors;
+}
+
+/** How many transactions a job's batch left open on its connection (@@TRANCOUNT). */
+export async function openTransactions(pool) {
+    const r = await new sql.Request(pool).batch('SELECT @@TRANCOUNT AS n;');
+    return r.recordset[0].n;
 }
 
 const TEST_CONNECT_TIMEOUT_MS = 10_000;

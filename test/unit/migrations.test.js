@@ -243,3 +243,31 @@ test('013: schedules follow the defaults, except ones edited on the database pag
         '3 DIFF 1', // edited, but managed again since (which reset it to the default)
     ]);
 });
+
+test('015: operations keep their rows and accept the status stopped; jobs belong to a database', () => {
+    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
+    const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
+    const s = scratch(upTo(14));
+    let conn = openDb(s.file, { migrationsDir: s.dir });
+    const t = '2026-01-01T00:00:00Z';
+    conn.exec(`
+        INSERT INTO databases (id, name, status, created_at, updated_at) VALUES (1, 'Sales', 'managed', '${t}', '${t}');
+        INSERT INTO operations (id, type, database_id, parent_id, params, status, steps, ctx, error, created_at, updated_at, finished_at, created_by) VALUES
+            (1, 'switchover_all', NULL, NULL, '{}', 'failed', '[]', '{}', 'boom', '${t}', '${t}', '${t}', 'daniel'),
+            (2, 'planned_failover', 1, 1, '{"x":1}', 'succeeded', '[{"name":"a"}]', '{"y":2}', NULL, '${t}', '${t}', '${t}', NULL);
+    `);
+    const before = conn.prepare('SELECT * FROM operations ORDER BY id').all();
+    closeDb();
+
+    write(s.dir, upTo(15));
+    conn = openDb(s.file, { migrationsDir: s.dir });
+    assert.deepEqual(conn.prepare('SELECT * FROM operations ORDER BY id').all(), before);
+    conn.prepare(`INSERT INTO operations (type, status, created_at, updated_at) VALUES ('job', 'stopped', '${t}', '${t}')`).run();
+    assert.throws(() => conn.prepare(`INSERT INTO operations (type, status, created_at, updated_at) VALUES ('job', 'cancelled', '${t}', '${t}')`).run(), /CHECK/);
+    assert.throws(() => conn.prepare(`INSERT INTO operations (type, parent_id, status, created_at, updated_at) VALUES ('seed', 99, 'running', '${t}', '${t}')`).run(), /FOREIGN KEY/);
+    const job = `INSERT INTO jobs (name, database_id, sql_text, kind, created_at, updated_at) VALUES (?, ?, 'SELECT 1;', 'none', '${t}', '${t}')`;
+    conn.prepare(job).run('Nightly', 1);
+    assert.throws(() => conn.prepare(job).run('NIGHTLY', 1), /UNIQUE/);
+    assert.throws(() => conn.prepare(job).run('Other', 99), /FOREIGN KEY/);
+});

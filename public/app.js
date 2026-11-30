@@ -10,6 +10,7 @@ import { operationsView } from './views/operations.js';
 import { alertsView } from './views/alerts.js';
 import { settingsView } from './views/settings.js';
 import { usersView } from './views/users.js';
+import { jobsView } from './views/jobs.js';
 import { changePasswordDialog, choosePasswordView } from './views/account.js';
 
 const app = document.getElementById('app');
@@ -27,6 +28,7 @@ const routes = [
     [/^\/servers\/(\d+)$/, (m) => serverDetailView(Number(m[1]))],
     [/^\/events$/, () => eventsView()],
     [/^\/operations$/, () => operationsView()],
+    [/^\/jobs$/, () => jobsView()],
     [/^\/alerts$/, () => alertsView()],
     [/^\/settings$/, () => settingsView()],
     [/^\/users$/, () => usersView({ currentUser: () => state.user })],
@@ -229,7 +231,7 @@ function connectStream() {
         }
         state.current?.onEvent?.(evt);
     };
-    for (const type of ['event', 'server.health', 'database.changed', 'replica.changed', 'backup.started', 'backup.finished', 'restore.finished', 'operation.updated', 'alert.changed', 'backup.failed', 'discovery.changed', 'foreign.detected', 'users.changed']) {
+    for (const type of ['event', 'server.health', 'database.changed', 'replica.changed', 'backup.started', 'backup.finished', 'restore.finished', 'operation.updated', 'alert.changed', 'backup.failed', 'discovery.changed', 'foreign.detected', 'users.changed', 'job.updated']) {
         es.addEventListener(type, dispatch);
     }
 }
