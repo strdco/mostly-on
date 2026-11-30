@@ -152,7 +152,7 @@ export async function runAll({ dryRun = false, actor = null } = {}) {
     }
     if (!dryRun) {
         const purged = ops.purgeRoutine(new Date(Date.now() - 14 * 86400_000).toISOString());
-        if (purged) log.info('Purged routine backup operation records', { count: purged });
+        if (purged) log.info('Purged routine operation records (backups, scheduled job runs)', { count: purged });
         await purgeMsdbHistory();
     }
     return results;

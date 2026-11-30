@@ -3,7 +3,7 @@
 // Startup order matters for crash safety:
 //   1. config + catalog migrations
 //   2. health-check every server, then reconcile the journal with reality
-//   3. start loops (health, schedules, restore loops, alerts)
+//   3. start loops (health, schedules, restore loops, alerts, jobs)
 //   4. start the HTTP server
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +19,7 @@ import * as discovery from './engine/discovery.js';
 import * as diskSpace from './engine/disk-space.js';
 import * as autoManage from './engine/auto-manage.js';
 import * as scheduler from './engine/scheduler.js';
+import * as jobs from './engine/jobs.js';
 import * as retention from './engine/retention.js';
 import * as restoreLoop from './engine/restore-loop.js';
 import { replicaRoutes } from './http/routes/replicas.js';
@@ -34,6 +35,7 @@ import { databaseRoutes } from './http/routes/databases.js';
 import { operationRoutes } from './http/routes/operations.js';
 import { alertRoutes } from './http/routes/alerts.js';
 import { userRoutes } from './http/routes/users.js';
+import { jobRoutes } from './http/routes/jobs.js';
 import * as P from './sql/privileged.js';
 import * as notifier from './notify/notifier.js';
 import { createPushover } from './notify/pushover.js';
@@ -85,6 +87,7 @@ restoreLoop.start();
 notifier.register(createPushover(cfg.pushover));
 if (!notifier.anyConfigured()) log.warn('No notification channel configured (PUSHOVER_APP_TOKEN, PUSHOVER_USER_KEY); alerts are only shown in the dashboard');
 alerts.start();
+await jobs.start(); // after the notifier: a run a restart cut off may send its alert
 
 const deps = { cfg };
 const server = createHttpServer(cfg, (router) => {
@@ -97,6 +100,7 @@ const server = createHttpServer(cfg, (router) => {
     operationRoutes(router, deps);
     alertRoutes(router, deps);
     userRoutes(router, deps);
+    jobRoutes(router, deps);
 });
 
 server.listen(cfg.port, cfg.host, () => {
@@ -110,6 +114,7 @@ async function shutdown(signal) {
     log.info('Shutting down', { signal });
     alerts.stop();
     scheduler.stop();
+    jobs.stop();
     restoreLoop.stop();
     retention.stop();
     discovery.stop();

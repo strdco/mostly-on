@@ -382,6 +382,20 @@ input[type="text"], input[type="password"], input[type="number"], input[type="ti
     color: var(--text);
     inline-size: 100%;
 }
+/* Code (a job's T-SQL): monospace, no wrapping, and it grows with its content
+   between 6 and 20 lines (field-sizing; browsers without it keep a fixed height). */
+textarea.code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre;
+    overflow-wrap: normal;
+    overflow-x: auto;
+    tab-size: 4;
+    resize: vertical;
+    field-sizing: content;
+    block-size: auto;
+    min-block-size: 6lh;
+    max-block-size: 20lh;
+}
 .error-text { color: var(--err); }
 .warn-text { color: var(--warn); }
 
@@ -579,6 +593,7 @@ dialog {
     inline-size: min(36rem, calc(100vw - 2rem));
     max-block-size: calc(100dvh - 2rem);
 }
+dialog.wide { inline-size: min(56rem, calc(100vw - 2rem)); }
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); overflow: hidden; overscroll-behavior: contain; }
 dialog h2 { margin-block-start: 0; }

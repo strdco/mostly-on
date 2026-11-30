@@ -2,14 +2,15 @@ import { h, clear, dataTable, badge, timeTag, formDialog, field, toast } from '.
 import { get, post } from '../api.js';
 import { actorText } from './events.js';
 
-const STATUS_KIND = { succeeded: 'ok', running: '', queued: '', failed: 'err', interrupted: 'err', resolved: 'warn' };
-const STEP_KIND = { done: 'ok', skipped: 'ok', running: '', pending: '', failed: 'err', interrupted: 'err' };
+const STATUS_KIND = { succeeded: 'ok', running: '', queued: '', failed: 'err', interrupted: 'err', resolved: 'warn', stopped: '' };
+const STEP_KIND = { done: 'ok', skipped: 'ok', running: '', pending: '', failed: 'err', interrupted: 'err', stopped: '' };
 
 export function opTitle(op) {
     if (op.type === 'backup') return `${op.params.type} backup${op.params.trigger ? ` (${op.params.trigger})` : ''}`;
     if (op.type === 'seed') return `Add secondary${op.params.overwrite ? ' (replacing an existing copy)' : ''}`;
     if (op.type === 'pitr_copy') return ['Restore a copy as it was at ', timeTag(op.params.at), ` (${op.params.newName})`];
     if (op.type === 'pitr_rollback') return ['Roll back to ', timeTag(op.params.at)];
+    if (op.type === 'job') return [h('a', { href: '#/jobs' }, `Job ${op.params.jobName}`), op.params.trigger === 'schedule' ? ' (schedule)' : ''];
     const titles = {
         reseed: 'Reinitialize',
         planned_failover: 'Failover',
@@ -61,7 +62,7 @@ export function stepList(op) {
                 ' ',
                 s.label || s.name,
                 s.detail ? h('div.muted.mono', s.detail) : null,
-                s.error ? h('div.error-text', s.error) : null,
+                s.error ? h(s.status === 'stopped' ? 'div.muted' : 'div.error-text', s.error) : null,
                 s.guidance && ['failed', 'interrupted'].includes(s.status) ? h('div.callout.warn', h('strong', 'What to do: '), s.guidance) : null,
             ),
         ),
@@ -82,7 +83,7 @@ export function operationsTable(rows, caption = 'Operations', limit = 0) {
             { label: 'Status', cell: (o) => badge(o.status, STATUS_KIND[o.status]) },
             {
                 label: 'Steps',
-                cell: (o) => (o.error ? h('span.error-text', o.error) : o.current_step ? `Running: ${o.current_step}` : `${o.steps.length} step(s)`),
+                cell: (o) => (o.error ? h(o.status === 'stopped' ? 'span.muted' : 'span.error-text', o.error) : o.current_step ? `Running: ${o.current_step}` : `${o.steps.length} step(s)`),
                 // The steps open below the operation, across the whole table.
                 detail: (o) => (o.steps.length ? stepList(o) : null),
             },
@@ -110,7 +111,7 @@ export function operationsView() {
                 includeRoutine = cb.checked;
                 load();
             });
-            el.append(h('h1', 'Operations'), h('div.check', cb, h('label', { for: 'routine' }, 'Include successful scheduled backups')), box);
+            el.append(h('h1', 'Operations'), h('div.check', cb, h('label', { for: 'routine' }, 'Include successful scheduled backups and job runs')), box);
             await load();
         },
         onEvent(evt) {

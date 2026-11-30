@@ -10,13 +10,14 @@ SQL Server Express Edition has no SQL Server Agent, and for anything less than E
 - **Log shipping** to one or more secondary servers, keeping an up-to-date copy of the database.
 - **Failing over** your databases to a secondary replica if the primary server needs maintenance or has failed, directly from the dashboard.
 - **Alerting** (using [Pushover](https://pushover.net/)) when a managed server goes down or something needs your attention.
+- **Running jobs**: scheduled T-SQL tasks, following the primary replica on failovers.
 
 > [!IMPORTANT]
 > Mostly-On is *not* a high-availability (HA) solution, for multiple reasons.
 > It can help serve as a disaster recovery (DR) mechanism in some respects.
 
 - **No automatic failover.** You have to perform the failover yourself.
-- **No login or job sync.** Server-level objects (logins, linked servers, ...) are not automatically synchronized.
+- **No login or SQL Server Agent job sync.** Server-level objects (logins, linked servers, Agent jobs, ...) are not automatically synchronized. Mostly-On's own [jobs](#jobs) always run on the database's current primary.
 - **No client redirection.** After a failover, you need to point direct your applications at the new primary (changing the connection string, DNS alias or virtual IP).
 - **No high availability for the orchestrator itself.** If the Mostly-On container is down, nothing is backed up or shipped until it is back. It is built to restart safely, though. You need to make sure your container restarts automatically.
 
@@ -24,7 +25,22 @@ SQL Server Express Edition has no SQL Server Agent, and for anything less than E
 > This project was largely vibe-coded and is in early beta. Please test it properly
 > before deploying to important or sensitive environments.
 
-Contents: [Quick start demo](#quick-start-trying-it-out-in-a-sandbox) · [Deploying](#deploying) · [The shared backup folder](#the-shared-backup-folder) · [Configuration](#configuration) · [SQL Server requirements](#sql-server-requirements) · [How it works](#how-it-works) · [Failover, step by step](#failover-step-by-step) · [Upgrading](#upgrading-mostly-on) · [Development and tests](#development-and-tests) · [Known limitations](#known-limitations) · [License](#license)
+---
+
+## Table of contents
+
+- [Quick start demo](#quick-start-trying-it-out-in-a-sandbox)
+- [Deploying](#deploying)
+- [The shared backup folder](#the-shared-backup-folder)
+- [Configuration](#configuration)
+- [SQL Server requirements](#sql-server-requirements)
+- [How it works](#how-it-works)
+- [Failover, step by step](#failover-step-by-step)
+- [Jobs](#jobs)
+- [Upgrading](#upgrading-mostly-on)
+- [Development and tests](#development-and-tests)
+- [Known limitations](#known-limitations)
+- [License](#license)
 
 ---
 
@@ -325,6 +341,21 @@ The tail-log backup and the other backups from after the point in time stay on t
 Click the **Remove** button on a server to stop managing it.
 
 A removed server is no longer contacted or listed, and nothing on the SQL Server itself is changed. The backups it took stay usable until retention deletes them. Registering a server under the same name later brings its record back, with the new connection details.
+
+---
+
+## Jobs
+
+Mostly-On can function as a simple scheduler for T-SQL jobs. The **Jobs** page lists all the jobs and allows you to edit them.
+
+- **Jobs always run on the primary.** If you've failed over a database to its secondary, the job will run there next time it starts.
+- **One batch.** A job consists of a single T-SQL batch, just as if you ran it in SSMS. `GO` is not supported, because it's not T-SQL. Best practice is to put longer scripts in a stored procedures and call those. This is also smart from a permission perspective, as you only need to grant permissions to execute the procedure. The connection starts with the SET options that indexed views, indexes on computed columns, filtered indexes and xml methods need: `ANSI_NULLS`, `ANSI_PADDING`, `ANSI_WARNINGS`, `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL` and `QUOTED_IDENTIFIER` on, and `NUMERIC_ROUNDABORT` off. `XACT_ABORT` is off. Messages (`PRINT`, and `RAISERROR` below severity 11) show in the run's details on the **Operations** page.
+- **Jobs run as Mostly-On's login.** For jobs that run in a database, the login needs a user and database permissions. For SQL logins, the user only matches the login on a secondary server if the login has the *same SID* there. Remember to create logins on secondaries with `CREATE LOGIN [mostly_on] WITH PASSWORD = '…', SID = 0x…;` to retain the SID.
+- **One run at a time.** If a run is still going when the next one is due, that next run one is skipped.
+- **Alerts.** Enable **Send a Pushover alert** to get an alert for every failed run. Every run is listed on the **Operations** page (successful scheduled runs only when you include them), and failures in **Events**.
+- **Times** of daily and weekly jobs are in the controller's time zone (`TZ`), same as with backup schedules.
+
+Jobs use connections of their own, and don't count toward a server's limit of concurrent backups and restores.
 
 ---
 

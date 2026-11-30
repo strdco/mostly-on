@@ -1117,7 +1117,7 @@ export function databaseView(id) {
                     ],
                 }),
                 h('h2', 'Operations'),
-                operationsTable(db.operations, 'Recent operations (excluding routine scheduled backups)', 10),
+                operationsTable(db.operations, 'Recent operations (excluding routine scheduled backups and job runs)', 10),
                 h('h2', 'Events'),
                 eventsTable(evts, 'Recent events', 10),
             ),

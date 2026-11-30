@@ -74,6 +74,10 @@ export async function reconcileOnStartup() {
         try {
             if (op.type === 'backup') {
                 await reconcileBackup(op);
+            } else if (op.type === 'job') {
+                // Its connection closed with the controller, so SQL Server rolled back what it had not committed.
+                // engine/jobs.js reports it (an event, and the job's alert) when it starts.
+                finish(op, 'interrupted', 'Mostly-On restarted during the run. SQL Server rolled back anything the run had not committed.');
             } else {
                 // Multi-step operations (seed, failover ...) are never resumed
                 // automatically; a user resumes or resolves them from the UI.

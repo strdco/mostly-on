@@ -4,7 +4,7 @@ import * as databases from '../../store/repos/databases.js';
 import { evaluateSoon } from '../../notify/alerts.js';
 import { canResume, canResolve, resumeOperation, resolveOperation } from '../../engine/ops/index.js';
 
-const STATUSES = ['queued', 'running', 'succeeded', 'failed', 'interrupted', 'resolved'];
+const STATUSES = ['queued', 'running', 'succeeded', 'failed', 'interrupted', 'resolved', 'stopped'];
 
 function withNames(op) {
     const db = op.database_id ? databases.get(op.database_id) : null;

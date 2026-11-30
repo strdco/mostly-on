@@ -234,20 +234,35 @@ export function ago(iso) {
  * While onSubmit(values, { signal }) runs, the form cannot be sent again and busyText
  * (a string, or a function of the values) is shown; signal aborts if the dialog is closed.
  */
-export function formDialog({ title, fields, submitLabel = 'Save', cancelLabel = 'Cancel', danger = false, busyText = null, onSubmit, onOpen }) {
+/**
+ * A modal form. wide: room for longer content (code). extraActions({ close, error }): more buttons
+ * (type="button") left of Cancel, such as Delete; close(result) closes the dialog with that result,
+ * error(message) shows a message in it.
+ */
+export function formDialog({ title, fields, submitLabel = 'Save', cancelLabel = 'Cancel', danger = false, busyText = null, wide = false, extraActions = null, onSubmit, onOpen }) {
     return new Promise((resolve) => {
         const titleId = `dlg-${Math.random().toString(36).slice(2, 9)}`;
         const err = h('p.error-text', { role: 'alert' });
         const status = h('p.muted.busy-text', { role: 'status' });
         const submit = h(danger ? 'button.danger' : 'button.primary', { type: 'submit', value: 'ok' }, submitLabel);
+        let dlg;
+        const extra = extraActions?.({
+            close: (result) => {
+                dlg.close('ok');
+                resolve(result);
+            },
+            error: (message) => {
+                err.textContent = message;
+            },
+        });
         const form = h(
             'form.stack',
             { method: 'dialog' },
             fields,
             err,
-            h('div.actions', h('button', { type: 'submit', value: 'cancel', formnovalidate: true, autofocus: danger }, cancelLabel), submit, status),
+            h('div.actions', extra, h('button', { type: 'submit', value: 'cancel', formnovalidate: true, autofocus: danger }, cancelLabel), submit, status),
         );
-        const dlg = h('dialog', { 'aria-labelledby': titleId }, h('h2', { id: titleId }, title), form);
+        dlg = h(wide ? 'dialog.wide' : 'dialog', { 'aria-labelledby': titleId }, h('h2', { id: titleId }, title), form);
         document.body.append(dlg);
         const closed = new AbortController();
         let busy = false;

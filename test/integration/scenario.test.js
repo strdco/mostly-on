@@ -10,6 +10,7 @@
 //   5. start sql1: its copy is out of sync; reinitialize it and it ships again
 //   5b. restore copies as they were at a point in time (from the backups, and after a fresh log backup)
 //   5c. roll the database back to a point in time; the secondary follows the new branch
+//   5g. jobs: run as Mostly-On's login on the primary, one at a time, stopped by hand, and after a failover
 //   6. alerts: one notification per problem, none re-sent after a controller restart
 //   6b. a log-shipped database switched to BULK_LOGGED recovery raises an alert; back in FULL, shipping catches up
 //   7. a backup file replaced after it was taken is never restored
@@ -471,6 +472,95 @@ test('5f. a server limited to one backup or restore at a time runs them one afte
         assert.equal((await api.get(url)).health.ok, true);
     } finally {
         assert.equal((await api.put(url, { max_parallel: null })).work.limit, 2, 'back to the default');
+    }
+});
+
+test('5g. jobs run as Mostly-On\'s login on the primary, one at a time, can be stopped, and follow a failover', async () => {
+    const primary = await primaryName();
+    const secondary = primary === 'sql1' ? 'sql2' : 'sql1';
+    const made = [];
+    const add = async (body) => {
+        const j = await api.post('/api/jobs', { database_id: dbId, kind: 'none', ...body });
+        made.push(j.id);
+        return j;
+    };
+    const run = async (id) => api.waitOp((await api.post(`/api/jobs/${id}/start`)).operationId);
+    const jobEvents = async () => (await api.get('/api/events?limit=100')).filter((e) => e.category === 'job').map((e) => e.message);
+    const MARK = {
+        name: 'Mark orders',
+        sql_text: [
+            // The SET options indexed views and xml methods need; XACT_ABORT (16384) off.
+            "IF (SESSIONPROPERTY('ANSI_NULLS')!=1 OR SESSIONPROPERTY('ANSI_PADDING')!=1 OR SESSIONPROPERTY('ANSI_WARNINGS')!=1 OR SESSIONPROPERTY('ARITHABORT')!=1",
+            "    OR SESSIONPROPERTY('CONCAT_NULL_YIELDS_NULL')!=1 OR SESSIONPROPERTY('QUOTED_IDENTIFIER')!=1 OR SESSIONPROPERTY('NUMERIC_ROUNDABORT')!=0 OR (@@OPTIONS & 16384)!=0)",
+            "    THROW 50000, N'Unexpected SET options', 1;",
+            `IF (SUSER_SNAME()!=N'mostly_on' OR DB_NAME()!=N'${DB}') THROW 50000, N'Wrong login or database', 1;`,
+            "PRINT N'Marking';",
+            "INSERT INTO dbo.orders (note) VALUES (N'from a job');",
+            'SELECT * FROM dbo.orders;', // rows are dropped, not kept
+        ].join('\n'),
+    };
+    try {
+        // Mostly-On's login cannot use the database yet: saving says what to run.
+        await assert.rejects(add(MARK), (err) => err.status === 400 && new RegExp(`can't use ${DB} on ${primary}.*CREATE USER \\[mostly_on\\] FOR LOGIN \\[mostly_on\\]`).test(err.message));
+        await assert.rejects(add({ ...MARK, sql_text: 'SELECT 1;\nGO\nSELECT 2;' }), (err) => err.status === 400 && /A job is one batch/.test(err.message));
+        await q(primary, `USE ${DB}; CREATE USER mostly_on FOR LOGIN mostly_on; ALTER ROLE db_datareader ADD MEMBER mostly_on; ALTER ROLE db_datawriter ADD MEMBER mostly_on;`);
+
+        // SET options, login, database; on the primary; its messages are kept.
+        const mark = await add(MARK);
+        let op = await run(mark.id);
+        assert.equal(op.status, 'succeeded', opSummary(op));
+        assert.equal(op.steps[0].detail, 'Marking');
+        assert.equal(await rowCount(primary, 'from a job'), 1);
+        assert.equal((await api.get(`/api/jobs/${mark.id}`)).last_status, 'ok');
+
+        // A failed run: SQL Server's messages, and an event.
+        const broken = await add({ name: 'Broken', sql_text: "INSERT INTO dbo.orders (id, note) VALUES (1, N'explicit id');" });
+        op = await run(broken.id);
+        assert.equal(op.status, 'failed');
+        assert.match(op.error, /Msg 544, line 1: Cannot insert explicit value for identity column/);
+        assert.equal((await api.get(`/api/jobs/${broken.id}`)).last_status, 'failed');
+        assert.ok((await jobEvents()).some((m) => m.startsWith(`Job Broken failed in ${DB} on ${primary}: Msg 544`)));
+
+        // A batch that leaves a transaction open fails, and its work is rolled back.
+        const open = await add({ name: 'Forgets to commit', sql_text: "BEGIN TRANSACTION; INSERT INTO dbo.orders (note) VALUES (N'never committed');" });
+        op = await run(open.id);
+        assert.equal(op.status, 'failed');
+        assert.match(op.error, /left a transaction open/);
+        assert.equal(await rowCount(primary, 'never committed'), 0);
+
+        // On a schedule: a run that comes due while the previous one is going is skipped; Stop ends it.
+        const SLOW = { name: 'Slow', kind: 'interval', interval_minutes: 1, sql_text: "WAITFOR DELAY '00:05:00';" };
+        const slow = await add(SLOW);
+        const going = await waitFor('the scheduled run to start', async () => (await api.get(`/api/jobs/${slow.id}`)).running, { timeout: 90_000, interval: 1000 });
+        await waitFor('the next run to be skipped', async () => (await jobEvents()).some((m) => /^Skipped the \d\d:\d\d run of job Slow: the previous run, started at \d\d:\d\d, is still going$/.test(m)), {
+            timeout: 90_000,
+            interval: 2000,
+        });
+        await api.put(`/api/jobs/${slow.id}`, { ...SLOW, database_id: dbId, enabled: false }); // paused: it keeps its schedule
+        await api.post(`/api/jobs/${slow.id}/stop`);
+        op = await api.waitOp(going.operation_id, 60_000);
+        assert.equal(op.status, 'stopped', opSummary(op));
+        assert.match(op.error, /^Stopped by /);
+        const stopped = await api.get(`/api/jobs/${slow.id}`);
+        assert.deepEqual([stopped.last_status, stopped.running, stopped.enabled, stopped.next_run_at, stopped.interval_minutes], ['stopped', null, false, null, 1]);
+
+        // After a failover the job runs on the new primary. mostly_on was created on each server
+        // with its own SID, so the database user does not match it there until it is remapped.
+        await failover(secondary, { tail_log: true });
+        op = await run(mark.id);
+        assert.equal(op.status, 'failed');
+        assert.match(op.error, new RegExp(`^Run on ${secondary}: Mostly-On's login mostly_on can't use ${DB} on ${secondary}: .*same SID on every server`));
+        await q(secondary, `USE ${DB}; ALTER USER mostly_on WITH LOGIN=mostly_on;`);
+        op = await run(mark.id);
+        assert.equal(op.status, 'succeeded', opSummary(op));
+        assert.equal(await rowCount(secondary, 'from a job'), 2, 'the row from sql1, and the one from this run');
+    } finally {
+        for (const id of made) {
+            await api.post(`/api/jobs/${id}/stop`).catch(() => {});
+            await waitFor(`job ${id} to stop`, async () => !(await api.get(`/api/jobs/${id}`)).running, { timeout: 60_000 }).catch(() => {});
+            await api.call('DELETE', `/api/jobs/${id}`).catch(() => {});
+        }
+        await q(await primaryName(), `USE ${DB}; IF USER_ID(N'mostly_on') IS NOT NULL DROP USER mostly_on;`).catch(() => {});
     }
 });
 
