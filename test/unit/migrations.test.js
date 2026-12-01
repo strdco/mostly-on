@@ -271,3 +271,30 @@ test('015: operations keep their rows and accept the status stopped; jobs belong
     assert.throws(() => conn.prepare(job).run('NIGHTLY', 1), /UNIQUE/);
     assert.throws(() => conn.prepare(job).run('Other', 99), /FOREIGN KEY/);
 });
+
+test('016: "Does not need backup" marks belong to a server, with a known reason', () => {
+    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
+    const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
+    const s = scratch(upTo(15));
+    let conn = openDb(s.file, { migrationsDir: s.dir });
+    const t = '2026-01-01T00:00:00Z';
+    conn.exec(`
+        INSERT INTO servers (id, name, host, username, password_enc, sql_backup_root, created_at, updated_at) VALUES (1, 'a', 'a', 'u', 'x', '/b', '${t}', '${t}');
+        INSERT INTO discovered_databases (server_id, name, recovery_model, state, has_log_chain, first_seen_at, last_seen_at) VALUES (1, 'Stage', 'SIMPLE', 'ONLINE', 0, '${t}', '${t}');
+    `);
+    const before = conn.prepare('SELECT * FROM discovered_databases').all();
+    closeDb();
+
+    write(s.dir, upTo(16));
+    conn = openDb(s.file, { migrationsDir: s.dir });
+    assert.deepEqual(conn.prepare('SELECT * FROM discovered_databases').all(), before);
+    const mark = `INSERT INTO backups_not_needed (server_id, name, reason, created_at) VALUES (?, ?, ?, '${t}')`;
+    conn.prepare(mark).run(1, 'Stage', 'recreatable');
+    conn.prepare(mark).run(1, 'Archive', 'read_only');
+    assert.throws(() => conn.prepare(mark).run(1, 'Stage', 'read_only'), /UNIQUE|PRIMARY KEY/);
+    assert.throws(() => conn.prepare(mark).run(1, 'Other', 'whatever'), /CHECK/);
+    assert.throws(() => conn.prepare(mark).run(99, 'Other', 'recreatable'), /FOREIGN KEY/);
+    conn.prepare('DELETE FROM servers WHERE id=1').run();
+    assert.equal(conn.prepare('SELECT COUNT(*) FROM backups_not_needed').pluck().get(), 0, 'deleted with its server');
+});

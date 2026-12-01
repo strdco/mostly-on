@@ -165,6 +165,7 @@ export function databaseRoutes(router) {
     });
 
     // With each database's newest backups from msdb (any tool took them); backups_checked_at null: not read yet.
+    // backups_not_needed: the person's "Does not need backup" mark, or null.
     router.get('/api/discovered', async (ctx) =>
         databases.discovered({ includeDismissed: ctx.query.include_dismissed === '1' }).map((d) => {
             const b = unmanagedBackups(d.server_id, d.name, d.first_seen_at);
@@ -178,6 +179,28 @@ export function databaseRoutes(router) {
         if (!databases.dismissDiscovered(serverId, ctx.body.name, ctx.body.dismissed !== false)) throw new HttpError(404, 'Not found');
         publish('discovery.changed', { serverId });
         return { ok: true };
+    });
+
+    // "Does not need backup": the Overview stops warning about the backups of a database
+    // Mostly-On does not manage. Why comes from its state now: read-only (backed up before
+    // it was made read-only; lapses once writable) or not (it can be recreated). Managing it
+    // removes the mark, so there is no way to clear it here.
+    router.post('/api/discovered/backups-not-needed', async (ctx) => {
+        const b = ctx.body || {};
+        const serverId = idParam(b.server_id, 'server_id');
+        if (typeof b.name !== 'string') throw new HttpError(400, 'name is required');
+        if (b.note != null && (typeof b.note !== 'string' || b.note.length > 500)) throw new HttpError(400, 'note must be text of at most 500 characters');
+        const d = databases.discovered({ includeDismissed: true }).find((x) => x.server_id === serverId && x.name === b.name);
+        if (!d) throw new HttpError(404, 'Not found among the databases Mostly-On does not manage');
+        const live = health.dbState(serverId, d.name);
+        if (!live) throw new HttpError(409, `${d.server_name} has not answered its latest health check, so Mostly-On cannot tell whether ${d.name} is read-only. Try again once it has.`);
+        const reason = live.isReadOnly ? 'read_only' : 'recreatable';
+        const note = b.note?.trim() || null;
+        databases.setBackupsNotNeeded(serverId, d.name, { reason, note, by: actorOf(ctx) });
+        const why = reason === 'read_only' ? 'read-only, backed up before it was made read-only' : 'it can be recreated';
+        events.add('info', 'discovery', `Database ${d.name} on ${d.server_name} marked as not needing backups (${why})`, { serverId, data: note ? { note } : null, actor: actorOf(ctx) });
+        publish('discovery.changed', { serverId });
+        return { ok: true, reason };
     });
 
     router.post('/api/foreign-backups/:uuid/acknowledge', async (ctx) => {

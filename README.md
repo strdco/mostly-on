@@ -247,6 +247,10 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   ![With log backups every 15 minutes, a secondary is normally up to 15 minutes old. With an alert threshold of 10 minutes, Mostly-On alerts once it is more than 25 minutes old](docs/images/alert-threshold.png)
 
   Alert state survives restarts, so nothing is sent twice.
+- **Databases Mostly-On does not manage.** The **Not managed** list on the Overview checks their backups in SQL Server's own backup history (msdb), whichever tool took them: **never backed up** (red) when there is none at all, **no backups** when there is no FULL or DIFF from the last 8 days, and **no log backups** for a database in FULL recovery without a log backup in 25 hours (its log file keeps growing). A read-only database needs only one backup.
+  - Some databases need no backups: a test, scratch or staging copy you can recreate, or a read-only archive backed up years ago, before it was made read-only, whose backup history has since been cleaned up. Choose **Does not need backup** in the database's **⋯** menu. This will remove the red warning chip next to the database name.
+  - The **no log backups** warning stays: switch such a database to SIMPLE recovery instead.
+  - A read-only database marked this way is warned about again if it becomes writable, and managing a database removes its mark.
 - **Disk space.** Mostly-On watches the free space on the backup share (as the controller sees it) and on each server's data and log volumes (`sys.dm_os_volume_stats`). It turns amber below 10 GB or 10% free, whichever is larger, and red below 2 GB or 5%; on a small volume, at half and a quarter at most. Both raise an alert. On the Overview, a database with files on a low volume shows a **disk space** chip, and so does its server; the server's page lists every volume.
 - **Crash safety.** Every multi-step job (failovers, adding or reinitializing a secondary) is recorded step by step. After a restart, an interrupted job is never continued on its own: the **Operations** page shows exactly where it stopped, what to check, and offers **Resume** or **Mark resolved**.
 
