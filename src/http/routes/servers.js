@@ -6,6 +6,7 @@ import * as ops from '../../store/repos/operations.js';
 import { evaluateSoon } from '../../notify/alerts.js';
 import * as health from '../../engine/health.js';
 import * as diskSpace from '../../engine/disk-space.js';
+import * as sqlUpdates from '../../engine/sql-updates.js';
 import { resetPool, testConnection, connectErrorText } from '../../sql/pool.js';
 import { setupScriptFor } from '../../sql/setup-script.js';
 import { slotStatus } from '../../sql/slots.js';
@@ -59,6 +60,8 @@ function withHealth(s) {
             : null,
         // Free space on the backup share, where this server's backups go (null before the first check).
         share: diskSpace.shareOf(s),
+        // How up to date its build is ({ color, label, tip }), or null when unknown (e.g. no internet access).
+        patch: sqlUpdates.statusFor(s.product_version),
     };
 }
 

@@ -114,30 +114,42 @@ export function formatDuration(seconds) {
 
 const ORDER = { new: 0, reminder: 1, resolved: 2 };
 const MAX_MESSAGE = 1024;
+// Pushover's HTML: <b> and <font color>; these read on light and dark phones.
+const COLOR = { error: '#d32f2f', warn: '#e67e00', resolved: '#2e7d32' };
+
+const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
  * One push message for all notices of one evaluation, so an outage that
- * trips several conditions at once arrives as one notification.
+ * trips several conditions at once arrives as one notification. `message` is
+ * plain text; `html` is the same with the labels in bold and colour, for
+ * channels that show HTML (Pushover).
  */
 export function formatBatch(notices, { publicUrl, now }) {
     const sorted = [...notices].sort((a, b) => ORDER[a.type] - ORDER[b.type] || (a.severity === 'error' ? -1 : 0) - (b.severity === 'error' ? -1 : 0));
     const age = (iso) => formatDuration((now - ms(iso)) / 1000);
-    const line = (n) => {
-        if (n.type === 'new') return `${n.severity === 'error' ? 'ERROR' : 'WARNING'}: ${n.message}`;
-        if (n.type === 'reminder') return `STILL ACTIVE (${age(n.firstSeenAt)}): ${n.message}`;
-        return `RESOLVED (after ${formatDuration((ms(n.resolvedAt) - ms(n.firstSeenAt)) / 1000)}): ${n.message}`;
+    const severityColor = (n) => (n.severity === 'error' ? COLOR.error : COLOR.warn);
+    /** [label, colour, rest of the line] */
+    const parts = (n) => {
+        if (n.type === 'new') return [n.severity === 'error' ? 'ERROR' : 'WARNING', severityColor(n), `: ${n.message}`];
+        if (n.type === 'reminder') return ['STILL ACTIVE', severityColor(n), ` (${age(n.firstSeenAt)}): ${n.message}`];
+        return ['RESOLVED', COLOR.resolved, ` (after ${formatDuration((ms(n.resolvedAt) - ms(n.firstSeenAt)) / 1000)}): ${n.message}`];
     };
     const lines = [];
+    const htmlLines = [];
     let used = 0;
     for (let i = 0; i < sorted.length; i++) {
-        const l = line(sorted[i]);
-        // Keep room for the "… and N more" line.
-        if (used + l.length + 1 > MAX_MESSAGE - 20 && lines.length) {
+        const [label, color, rest] = parts(sorted[i]);
+        const html = `<b><font color="${color}">${label}</font></b>${escapeHtml(rest)}`;
+        // The HTML is the longer of the two; keep room for the "… and N more" line.
+        if (used + html.length + 1 > MAX_MESSAGE - 20 && lines.length) {
             lines.push(`… and ${sorted.length - i} more`);
+            htmlLines.push(`… and ${sorted.length - i} more`);
             break;
         }
-        lines.push(l);
-        used += l.length + 1;
+        lines.push(label + rest);
+        htmlLines.push(html);
+        used += html.length + 1;
     }
 
     const count = (t) => sorted.filter((n) => n.type === t).length;
@@ -155,5 +167,5 @@ export function formatBatch(notices, { publicUrl, now }) {
     // Resolved-only batches arrive quietly; anything still wrong at normal priority.
     const priority = count('new') || count('reminder') ? 0 : -1;
     const url = sorted.length === 1 && sorted[0].link ? sorted[0].link : publicUrl;
-    return { title, message: lines.join('\n'), priority, url, urlTitle: 'Open Mostly-On' };
+    return { title, message: lines.join('\n'), html: htmlLines.join('\n'), priority, url, urlTitle: 'Open Mostly-On' };
 }

@@ -26,7 +26,7 @@ http.createServer((req, res) => {
             if (failing) return json(res, 500, { status: 0, errors: ['mock is failing on purpose'] });
             if (!fields.token || !fields.user || !fields.message) return json(res, 400, { status: 0, errors: ['token, user and message are required'] });
             const request = randomUUID();
-            messages.push({ receivedAt: new Date().toISOString(), request, title: fields.title, message: fields.message, priority: Number(fields.priority ?? 0), url: fields.url });
+            messages.push({ receivedAt: new Date().toISOString(), request, title: fields.title, message: fields.message, html: fields.html === '1', priority: Number(fields.priority ?? 0), url: fields.url });
             console.log(`[mock-pushover] ${fields.title} | ${fields.message.replace(/\n/g, ' / ')}`);
             return json(res, 200, { status: 1, request });
         }

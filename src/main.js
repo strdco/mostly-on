@@ -23,6 +23,7 @@ import * as jobs from './engine/jobs.js';
 import * as testRestores from './engine/test-restores.js';
 import * as retention from './engine/retention.js';
 import * as restoreLoop from './engine/restore-loop.js';
+import * as sqlUpdates from './engine/sql-updates.js';
 import { replicaRoutes } from './http/routes/replicas.js';
 import { failoverRoutes } from './http/routes/failover.js';
 import { reconcileOnStartup } from './engine/reconcile.js';
@@ -90,6 +91,7 @@ if (!notifier.anyConfigured()) log.warn('No notification channel configured (PUS
 alerts.start();
 await jobs.start(); // after the notifier: a run a restart cut off may send its alert
 testRestores.start(); // after reconcile: runs a restart cut off are marked interrupted, and their copies dropped later
+sqlUpdates.start(); // which SQL Server builds are the latest, once a day (best effort)
 
 const deps = { cfg };
 const server = createHttpServer(cfg, (router) => {
@@ -118,6 +120,7 @@ async function shutdown(signal) {
     scheduler.stop();
     jobs.stop();
     testRestores.stop();
+    sqlUpdates.stop();
     restoreLoop.stop();
     retention.stop();
     discovery.stop();

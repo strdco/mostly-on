@@ -1,6 +1,6 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
-import { stateText, stateBadge, chainBadge } from './overview.js';
+import { stateText, stateBadge, chainBadge, patchBadge } from './overview.js';
 import { spaceLevel, spaceText, spaceShort, SPACE_RULE } from './space.js';
 import { historyPanel } from './activity.js';
 
@@ -23,15 +23,35 @@ export function platformOf(host) {
     };
 }
 
+/**
+ * The Servers list's version, short: '2025' and the CU chip, with the full version in its tooltip,
+ * or '2025 17.0.5065.9' while the chip is unknown.
+ */
+function versionCell(s) {
+    if (!s.product_version) return '–';
+    const year = (s.health?.info?.versionName || '').replace(/^SQL Server /, '');
+    return s.patch ? [`${s.patch.year} `, patchBadge(s, { withBuild: true })] : `${year} ${s.product_version}`.trim();
+}
+
 /** platformOf() as a neutral tag with the details in its tooltip. */
 function platformTag(host) {
     const p = platformOf(host);
     return p ? tipBadge(p.short, '', p.long) : '–';
 }
 
+const RUN_SETUP = "Download this server's setup script (on its page, under Setup) and have a sysadmin run it. Running it again is always safe.";
+
+/** The setup state as a chip whose tooltip says why and what to do. */
 export function setupBadge(setup) {
     if (!setup) return badge('setup not checked yet');
-    return setup.ready ? badge(`ready (helper procedures v${setup.version})`, 'ok') : badge(setup.version == null ? 'setup needed' : 'setup out of date', 'err');
+    if (setup.ready) {
+        return tipBadge(`up-to-date (v${setup.version})`, 'ok', 'The setup script has been run: the signed helper procedures in master are current, and the login has permissions.');
+    }
+    if (setup.version == null) {
+        return tipBadge('setup required', 'err', `Mostly-On cannot manage this server yet: the setup script hasn't been run on this server. ${RUN_SETUP}`);
+    }
+    const why = (setup.problems || []).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ');
+    return tipBadge('out of date', 'err', `${why || 'The helper procedures on this server are older than the current version of Mostly-On.'} Mostly-On cannot manage this server. ${RUN_SETUP}`);
 }
 
 export function healthBadge(s) {
@@ -165,7 +185,7 @@ export function serversView() {
                     { label: 'Server', header: true, cell: (s) => h('a', { href: `#/servers/${s.id}` }, s.name) },
                     { label: 'Address', cell: (s) => h('span.mono', serverAddress(s)) },
                     { label: 'Status', cell: (s) => [healthBadge(s), s.health?.setup && !s.health.setup.ready ? [' ', setupBadge(s.health.setup)] : null] },
-                    { label: 'Version', cell: (s) => (s.product_version ? `${s.health?.info?.versionName || ''} ${s.product_version}`.trim() : '–') },
+                    { label: 'Version', cell: versionCell },
                     { label: 'Edition', cell: (s) => s.edition || '–' },
                     { label: 'Platform', cell: (s) => platformTag(s.health?.info?.host) },
                     // User databases; master, model and msdb are on every server.
@@ -655,13 +675,13 @@ export function serverDetailView(id) {
             h('h2', 'Setup'),
             h(
                 'section.panel',
-                h('p.muted', 'Mostly-On uses an unprivileged service login. Backups, restores and failovers run through signed helper procedures in master.'),
                 h(
                     'p',
-                    setupBadge(hh?.setup),
+                    h('span.muted', 'Mostly-On uses an unprivileged service login. Backups, restores and failovers run through signed helper procedures in master.'),
                     ' ',
-                    hh?.setup?.login ? h('span.muted', `Mostly-On uses the SQL Server login "${hh.setup.login}".`) : null,
+                    setupBadge(hh?.setup),
                 ),
+                hh?.setup?.login ? h('p.muted', `Mostly-On logs on using the SQL Server login "${hh.setup.login}".`) : null,
                 h('p', h(hh?.setup?.ready ? 'a.button' : 'a.button.primary', { href: `/api/servers/${id}/setup-script`, download: '' }, 'Download setup script')),
             ),
             h('h2', 'Disk space'),
