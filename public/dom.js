@@ -67,7 +67,8 @@ const colClass = (c) => (c.className ? `.${c.className.trim().split(/\s+/).join(
 const isEmpty = (v) => v === null || v === undefined || v === '' || v === false || (Array.isArray(v) && v.every(isEmpty));
 
 /**
- * A table that stacks into cards in narrow containers.
+ * A table that stacks into cards in narrow containers. Its caption names it for screen
+ * readers but is not drawn (app.css): put the table under a heading that says what it holds.
  * @param {object} o
  * @param {number} [o.limit]  show this many rows, with a "Show all" toggle for the rest
  * @param {(row) => string} [o.rowClass]

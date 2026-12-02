@@ -877,11 +877,7 @@ function retentionForm(db, settings, reload) {
         for (const i of Object.values(inputs)) i.value = '';
         submit({ full_days: null, diff_days: null, log_days: null });
     });
-    return [
-        h('h2', 'Backup retention'),
-        h('p.muted', `Leave fields empty to use the defaults.`),
-        form,
-    ];
+    return [h('h2', 'Backup retention'), h('section.panel', h('p.muted', 'Leave fields empty to use the defaults.'), form)];
 }
 
 const OUTCOME_KIND = { success: 'ok', already_applied: 'ok', running: '', failed: 'err', interrupted: 'warn' };
