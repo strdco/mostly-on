@@ -13,7 +13,7 @@
 //   previous one is still going is skipped. Like SQL Server Agent, missed runs
 //   are not made up: a run more than LATE_MS late (Mostly-On was not running,
 //   or the database was held that long) is skipped too.
-// - Each run is an operation (type 'job'), so it shows in Operations; who did
+// - Each run is an operation (type 'job'), so it shows in Activity; who did
 //   what, failures and skips are events. alert_on_failure: a Pushover alert
 //   for every failed run.
 import * as jobsRepo from '../store/repos/jobs.js';

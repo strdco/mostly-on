@@ -9,15 +9,22 @@ import * as databases from '../../store/repos/databases.js';
 import * as schedules from '../../store/repos/schedules.js';
 import { DEFAULT_SCHEDULE_KEYS } from '../../store/repos/schedules.js';
 import { applyDefaultSchedules } from '../../engine/scheduler.js';
+import * as testRestoresRepo from '../../store/repos/test-restores.js';
+import { applyDefault as applyTestDefault, KINDS as TEST_KINDS } from '../../engine/test-restores.js';
 import { checkAllRetention, globalRetention } from '../../engine/retention-rules.js';
 
 /**
  * A default schedule as stored. Only the DIFF default has an on/off switch
  * (FULL and LOG backups are never optional); when the request leaves it out,
  * the stored value stays (a value stored before the switch existed is on).
+ * The TEST default (test restores) is daily, weekly or every N days from a start date.
  */
 export function defaultScheduleValue(key, v, previous) {
     if (v === null || typeof v !== 'object') throw new Error(`Setting ${key} must be a schedule`);
+    if (key === 'schedule.default_test') {
+        const t = validateSchedule({ ...v, enabled: true }, { kinds: TEST_KINDS });
+        return { kind: t.kind, at_time: t.at_time, weekday: t.weekday, ...(t.kind === 'days' ? { every_days: t.every_days, start_date: t.start_date } : {}) };
+    }
     const s = validateSchedule({ ...v, enabled: true });
     const out = { kind: s.kind, interval_minutes: s.interval_minutes, at_time: s.at_time, weekday: s.weekday };
     if (key === 'schedule.default_diff') out.enabled = typeof v.enabled === 'boolean' ? v.enabled : previous?.enabled !== false;
@@ -32,7 +39,7 @@ export function miscRoutes(router, { cfg }) {
         // What a database gets when it starts being managed (the Manage dialog says so).
         defaultSchedules: Object.fromEntries(DEFAULT_SCHEDULE_KEYS.map(([type, key]) => [type, settings.get(key)])),
         // How many databases follow each default schedule, and how many have their own (Settings says so).
-        defaultScheduleUse: schedules.defaultUse(),
+        defaultScheduleUse: { ...schedules.defaultUse(), TEST: testRestoresRepo.defaultUse() },
     }));
 
     router.get('/api/settings', async () => settings.all());
@@ -64,6 +71,7 @@ export function miscRoutes(router, { cfg }) {
         // Databases that follow a default schedule take the new one.
         const types = DEFAULT_SCHEDULE_KEYS.filter(([, key]) => changed.includes(key)).map(([type]) => type);
         if (types.length) applyDefaultSchedules(types, { actor: actorOf(ctx) });
+        if (changed.includes('schedule.default_test')) applyTestDefault({ actor: actorOf(ctx) });
         return settings.all();
     });
 

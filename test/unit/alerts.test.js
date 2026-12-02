@@ -201,6 +201,32 @@ test('an alert a check has just shown fixed (setup script in place) resolves wit
     assert.deepEqual(run(T0 + MIN + 2000, [], new Set(['setup:2'])), ['resolved:setup:2'], 'resolved at once');
 });
 
+test("alerts in Activity: raised at the alert's own level, resolved with how long it lasted, none for a failed operation", async () => {
+    const { openDb, closeDb } = await import('../../src/store/db.js');
+    const { alertEvent } = await import('../../src/notify/alerts.js');
+    openDb(':memory:');
+    const row = { key: 'server:2', kind: 'server_unreachable', severity: 'error', message: 'Server sql2 is unreachable', database_id: null, server_id: 2, first_seen_at: '2026-12-01T10:00:00.000Z' };
+
+    const raised = alertEvent({ ...row, status: 'active' }, undefined);
+    assert.equal(raised.level, 'error');
+    assert.equal(raised.category, 'alert');
+    assert.equal(raised.message, 'Alert raised: Server sql2 is unreachable');
+    assert.deepEqual(raised.data, { key: 'server:2', kind: 'server_unreachable', severity: 'error' });
+    assert.equal(alertEvent({ ...row, status: 'active' }, { ...row, status: 'active' }), null, 'still active: nothing new');
+    assert.equal(alertEvent({ ...row, key: 'lag:1:2', kind: 'lag', severity: 'warn', status: 'active' }, { ...row, status: 'resolved' }).level, 'warn', 'raised again');
+
+    const resolved = alertEvent({ ...row, status: 'resolved', resolved_at: '2026-12-01T10:14:00.000Z' }, { ...row, status: 'active' });
+    assert.equal(resolved.level, 'info');
+    assert.equal(resolved.message, 'Alert resolved after 14 min: Server sql2 is unreachable');
+    assert.equal(resolved.data.lasted_seconds, 840);
+    assert.equal(resolved.data.first_seen_at, row.first_seen_at);
+
+    const op = { ...row, key: 'op:7', kind: 'operation', message: 'Failover #7 of Sales failed' };
+    assert.equal(alertEvent({ ...op, status: 'active' }, undefined), null, "a failed operation's own entry tells it");
+    assert.equal(alertEvent({ ...op, status: 'resolved', resolved_at: '2026-12-01T10:14:00.000Z' }, { ...op, status: 'active' }), null);
+    closeDb();
+});
+
 test('backups-only databases: plain labels, a LOG taken elsewhere is a warning, and a failure of a type that no longer applies stays quiet', async () => {
     const crypto = await import('node:crypto');
     const { openDb, closeDb } = await import('../../src/store/db.js');

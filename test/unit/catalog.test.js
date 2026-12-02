@@ -9,6 +9,9 @@ import * as databases from '../../src/store/repos/databases.js';
 import * as schedules from '../../src/store/repos/schedules.js';
 import * as ops from '../../src/store/repos/operations.js';
 import { removeBlocker } from '../../src/http/routes/servers.js';
+import { databaseRoutes } from '../../src/http/routes/databases.js';
+import { Router } from '../../src/http/router.js';
+import * as health from '../../src/engine/health.js';
 import { setLogLevel } from '../../src/log.js';
 
 setLogLevel('error');
@@ -266,5 +269,93 @@ test('schedules follow the default until edited on the database; Use default fol
     // Use default: Two follows the default again.
     const s = schedules.useDefault(two.id, 'DIFF');
     assert.deepEqual([s.follows_default, s.enabled, s.kind, s.interval_minutes, s.at_time, s.next_run_at], [true, false, 'daily', null, '02:00', null]);
+    closeDb();
+});
+
+test('"Does not need backup": kept by server and name, through a drop and re-create; managing it removes the mark', () => {
+    openDb(':memory:');
+    const key = crypto.randomBytes(32);
+    const mk = (name) => servers.create(servers.validate({ name, host: name, username: 'u', password: 'p', sql_backup_root: '/b' }), key);
+    const [a, b] = [mk('a'), mk('b')];
+    const seen = (name, recoveryModel = 'SIMPLE') => ({ name, recoveryModel, state: 'ONLINE', lastLogBackupLsn: null });
+    const mark = (serverId, name) => databases.discovered().find((d) => d.server_id === serverId && d.name === name)?.backups_not_needed;
+    databases.syncDiscovered(a.id, [seen('Stage'), seen('Archive'), seen('Sales', 'FULL')]);
+    databases.syncDiscovered(b.id, [seen('Sales', 'FULL'), seen('Util')]);
+
+    assert.equal(mark(a.id, 'Stage'), null);
+    databases.setBackupsNotNeeded(a.id, 'Stage', { reason: 'recreatable', note: 'restored from PROD every night', by: 'daniel' });
+    assert.deepEqual({ ...mark(a.id, 'Stage'), created_at: null }, { reason: 'recreatable', note: 'restored from PROD every night', created_at: null, created_by: 'daniel' });
+    assert.equal(mark(b.id, 'Stage'), undefined, 'per server');
+
+    // Marking again replaces it (a read-only mark that lapsed, marked again once writable).
+    databases.setBackupsNotNeeded(a.id, 'Archive', { reason: 'read_only', note: '\\\\nas\\archive\\Archive.bak', by: 'daniel' });
+    databases.setBackupsNotNeeded(a.id, 'Archive', { reason: 'recreatable', note: '', by: 'eva' });
+    assert.deepEqual([mark(a.id, 'Archive').reason, mark(a.id, 'Archive').note, mark(a.id, 'Archive').created_by], ['recreatable', null, 'eva']);
+    assert.throws(() => databases.setBackupsNotNeeded(a.id, 'Archive', { reason: 'bored' }), /CHECK/);
+
+    // Gone from the server for a while (dropped, restoring): back with its mark.
+    databases.syncDiscovered(a.id, [seen('Archive'), seen('Sales', 'FULL')]);
+    assert.equal(mark(a.id, 'Stage'), undefined);
+    databases.syncDiscovered(a.id, [seen('Stage'), seen('Archive'), seen('Sales', 'FULL')]);
+    assert.equal(mark(a.id, 'Stage').reason, 'recreatable');
+
+    // Managed, it needs backups: backups-only on its own server, log shipped on every server.
+    databases.setBackupsNotNeeded(a.id, 'Sales', { reason: 'recreatable' });
+    databases.setBackupsNotNeeded(b.id, 'Sales', { reason: 'recreatable' });
+    databases.setBackupsNotNeeded(b.id, 'Util', { reason: 'recreatable' });
+    const stage = databases.manage({ name: 'Stage', familyGuid: null, primaryServerId: a.id, backupOnly: true });
+    databases.manage({ name: 'Sales', familyGuid: null, primaryServerId: b.id });
+    assert.equal(getDb().prepare('SELECT COUNT(*) FROM backups_not_needed WHERE name IN (?, ?)').pluck().get('Stage', 'Sales'), 0);
+    databases.unmanage(stage.id);
+    databases.syncDiscovered(a.id, [seen('Stage'), seen('Archive')]);
+    assert.equal(mark(a.id, 'Stage'), null, 'no longer managed: starts without a mark');
+    assert.equal(mark(b.id, 'Util').reason, 'recreatable', 'other databases keep theirs');
+
+    // A removed server takes its marks along.
+    ops.create({ type: 'backup', serverId: b.id, status: 'succeeded' }); // history: removed, not deleted
+    assert.equal(servers.removeOrRetire(b.id), 'removed');
+    assert.equal(getDb().prepare('SELECT COUNT(*) FROM backups_not_needed WHERE server_id=?').pluck().get(b.id), 0);
+    const c = mk('c'); // no history: deleted, and its marks with it
+    databases.syncDiscovered(c.id, [seen('Tmp')]);
+    databases.setBackupsNotNeeded(c.id, 'Tmp', { reason: 'recreatable' });
+    assert.equal(servers.removeOrRetire(c.id), 'deleted');
+    assert.equal(getDb().prepare('SELECT COUNT(*) FROM backups_not_needed WHERE server_id=?').pluck().get(c.id), 0);
+    closeDb();
+});
+
+test('POST /api/discovered/backups-not-needed: why comes from the database being read-only now; audited', async () => {
+    openDb(':memory:');
+    const key = crypto.randomBytes(32);
+    const a = servers.create(servers.validate({ name: 'a', host: 'a', username: 'u', password: 'p', sql_backup_root: '/b' }), key);
+    databases.syncDiscovered(a.id, [
+        { name: 'Archive', recoveryModel: 'SIMPLE', state: 'ONLINE' },
+        { name: 'Stage', recoveryModel: 'SIMPLE', state: 'ONLINE' },
+    ]);
+    const router = new Router();
+    databaseRoutes(router);
+    const call = (body) => router.match('POST', '/api/discovered/backups-not-needed').route.handler({ body, query: {}, params: {}, session: { username: 'daniel' } });
+    const mark = (name) => databases.discovered().find((d) => d.name === name).backups_not_needed;
+
+    // No health check yet: it cannot tell whether it is read-only.
+    await assert.rejects(call({ server_id: a.id, name: 'Stage' }), (e) => e.status === 409);
+    health._setForTests(a.id, {
+        ok: true,
+        databases: [
+            { name: 'Archive', state: 'ONLINE', isReadOnly: true },
+            { name: 'Stage', state: 'ONLINE', isReadOnly: false },
+        ],
+    });
+    assert.deepEqual(await call({ server_id: a.id, name: 'Archive', note: '  \\\\nas\\archive  ' }), { ok: true, reason: 'read_only' });
+    assert.deepEqual(await call({ server_id: a.id, name: 'Stage' }), { ok: true, reason: 'recreatable' });
+    assert.deepEqual([mark('Archive').reason, mark('Archive').note, mark('Archive').created_by], ['read_only', '\\\\nas\\archive', 'daniel']);
+    assert.equal(mark('Stage').note, null);
+    const ev = getDb().prepare("SELECT actor, message FROM events WHERE category='discovery' AND message LIKE '%not needing backups%' ORDER BY id").all();
+    assert.deepEqual(ev.map((e) => e.actor), ['daniel', 'daniel']);
+    assert.match(ev[0].message, /Archive on a .*read-only/);
+
+    await assert.rejects(call({ server_id: a.id, name: 'Nope' }), (e) => e.status === 404);
+    await assert.rejects(call({ server_id: a.id }), (e) => e.status === 400);
+    await assert.rejects(call({ server_id: a.id, name: 'Stage', note: 'x'.repeat(501) }), (e) => e.status === 400);
+    health.forget(a.id);
     closeDb();
 });

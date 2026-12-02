@@ -1,9 +1,10 @@
 // When a database Mostly-On does not manage counts as missing backups
 // (public/views/unmanaged.js): from msdb, whichever tool took them, against
-// fixed limits (8 days for FULL/DIFF, 25 hours for LOG in FULL recovery).
+// fixed limits (8 days for FULL/DIFF, 25 hours for LOG in FULL recovery),
+// unless a person marked it "Does not need backup".
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { unmanagedHealth, unmanagedNotApplicable } from '../../public/views/unmanaged.js';
+import { unmanagedHealth, unmanagedNotApplicable, backupsNotNeeded } from '../../public/views/unmanaged.js';
 
 const NOW = Date.parse('2026-11-29T12:00:00Z');
 const hoursAgo = (h) => ({ backup_finish: new Date(NOW - h * 3_600_000).toISOString(), device: '/backup/x' });
@@ -77,4 +78,44 @@ test('which backup types do not apply', () => {
     assert.equal(unmanagedNotApplicable(db({ recovery_model: 'BULK_LOGGED' }), 'LOG'), null);
     assert.notEqual(unmanagedNotApplicable(db({ name: 'master' }), 'DIFF'), null);
     assert.equal(unmanagedNotApplicable(db({ name: 'master' }), 'FULL'), null);
+});
+
+// "Does not need backup" (the person's mark, from /api/discovered).
+const mark = (reason, note = null) => ({ backups_not_needed: { reason, note, created_at: new Date(NOW).toISOString(), created_by: 'daniel' } });
+
+test('marked as recreatable: no "never backed up" or "no backups"', () => {
+    assert.equal(unmanagedHealth(db(mark('recreatable')), NOW), null);
+    assert.equal(unmanagedHealth(db({ ...mark('recreatable'), latest: { FULL: daysAgo(30) } }), NOW), null);
+    assert.equal(backupsNotNeeded(db(mark('recreatable'))).reason, 'recreatable');
+});
+
+test('marked while read-only: quiet while it stays read-only', () => {
+    assert.equal(unmanagedHealth(db({ ...mark('read_only'), read_only: true }), NOW), null);
+    assert.equal(backupsNotNeeded(db({ ...mark('read_only'), read_only: true })).reason, 'read_only');
+});
+
+test('marked while read-only, writable now: the mark lapses and says why the warning is back', () => {
+    const never = unmanagedHealth(db(mark('read_only')), NOW);
+    assert.equal(backupsNotNeeded(db(mark('read_only'))), null);
+    assert.equal(never.label, 'never backed up');
+    assert.equal(never.backupsMissing, true);
+    assert.deepEqual(never.reasons, ['marked as backed up while it was read-only, but it is writable now']);
+
+    const old = unmanagedHealth(db({ ...mark('read_only'), latest: { FULL: daysAgo(900) } }), NOW);
+    assert.equal(old.label, 'no backups');
+    assert.equal(old.reasons.length, 2);
+    assert.match(old.reasons[1], /writable now/);
+});
+
+test('marked, but its log keeps growing: still "no log backups", which marking cannot quiet', () => {
+    const x = unmanagedHealth(db({ ...mark('recreatable'), recovery_model: 'FULL', has_log_chain: true, latest: { FULL: daysAgo(30) } }), NOW);
+    assert.equal(x.label, 'no log backups');
+    assert.equal(x.backupsMissing, false);
+});
+
+test('backupsMissing: whether marking would quiet the chip', () => {
+    assert.equal(unmanagedHealth(db(), NOW).backupsMissing, true);
+    assert.equal(unmanagedHealth(db({ latest: { FULL: daysAgo(10) } }), NOW).backupsMissing, true);
+    assert.equal(unmanagedHealth(db({ recovery_model: 'FULL', has_log_chain: true, latest: { FULL: daysAgo(2) } }), NOW).backupsMissing, false);
+    assert.equal(backupsNotNeeded(db()), null);
 });

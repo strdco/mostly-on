@@ -1,5 +1,5 @@
 /*
-    Mostly-On helper procedures, version 8.
+    Mostly-On helper procedures, version 9.
 
     Mostly-On never needs a sysadmin login. Everything that needs high privileges
     (BACKUP, RESTORE, ALTER DATABASE, KILL) happens inside the procedures in the
@@ -10,7 +10,13 @@
     The procedures back up master, model and msdb, but never restore or change
     them, and never touch tempdb. They only read or write backup files under the
     shared backup folder given below. They drop a database only when it is a
-    copy nobody can write to (RESTORING or STANDBY).
+    copy nobody can write to (RESTORING or STANDBY), or a test copy that they
+    restored themselves.
+
+    Test restores: DBCC CHECKDB needs db_owner, which a signature cannot give.
+    So test copies are owned by mostly_on_test_owner, a disabled login with no
+    server roles that this script creates, and check_integrity runs CHECKDB as
+    that login, only on a test copy.
 
     How to run it:
       * As a member of sysadmin, on every SQL Server that Mostly-On manages.
@@ -86,6 +92,28 @@ CREATE TABLE mostly_on.stand_in_owners (
 );
 GO
 
+-- Test copies restore_database created (@test_copy=1). Only these may be
+-- checked with CHECKDB or dropped while online; database_id and create_date
+-- tell the copy apart from a later database of the same name.
+IF (OBJECT_ID(N'mostly_on.test_copies', N'U') IS NULL)
+CREATE TABLE mostly_on.test_copies (
+    database_name       sysname NOT NULL,
+    database_id         int NOT NULL,
+    create_date         datetime2(3) NOT NULL,
+    CONSTRAINT PK_test_copies PRIMARY KEY CLUSTERED ([database_name])
+);
+GO
+
+-- The owner of test copies. check_integrity runs DBCC CHECKDB as this login.
+-- It is disabled, has no server roles, and nobody knows its password.
+IF (SUSER_ID(N'mostly_on_test_owner') IS NULL) BEGIN;
+    DECLARE @password nvarchar(128)=CONVERT(nvarchar(36), NEWID())+N'-To!'+CONVERT(nvarchar(36), NEWID());
+    DECLARE @sql nvarchar(max)=N'CREATE LOGIN mostly_on_test_owner WITH PASSWORD='+QUOTENAME(@password, N'''')+N';';
+    EXECUTE sys.sp_executesql @sql;
+END;
+ALTER LOGIN mostly_on_test_owner DISABLE;
+GO
+
 MERGE mostly_on.settings AS s
 USING (VALUES (1, N'$(BackupRoot)', NULLIF(NULLIF(N'$(StandbyRoot)', N''), N'default'), ISNULL(NULLIF(N'$(FallbackOwner)', N''), N'sa'))) AS v (id, backup_root, standby_root, fallback_owner)
 ON s.id=v.id
@@ -99,7 +127,22 @@ CREATE FUNCTION mostly_on.helper_version()
 RETURNS int
 AS
 BEGIN;
-    RETURN 8;
+    RETURN 9;
+END;
+GO
+
+-- 1 if @db is a test copy restore_database created, and still the same database.
+CREATE FUNCTION mostly_on.is_test_copy(@db sysname)
+RETURNS bit
+AS
+BEGIN;
+    IF (EXISTS (SELECT NULL
+                FROM mostly_on.test_copies AS tc
+                INNER JOIN sys.databases AS d ON d.name=tc.database_name
+                WHERE tc.database_name=@db
+                  AND d.database_id=tc.database_id
+                  AND CONVERT(datetime2(3), d.create_date)=tc.create_date)) RETURN 1;
+    RETURN 0;
 END;
 GO
 
@@ -287,17 +330,23 @@ GO
 -- RESTORE DATABASE of a FULL or DIFF, always WITH NORECOVERY. @moves is a JSON
 -- array of {"from": logical file name, "to": path}; targets must be in this
 -- server's default data or log folder.
+-- @test_copy (a FULL restored as a new database for a test restore, so only
+-- with @must_not_exist): records the new database in mostly_on.test_copies.
 CREATE PROCEDURE mostly_on.restore_database
     @db                 sysname,
     @path               nvarchar(400),
     @moves              nvarchar(max)=NULL,
     @replace            bit=0,
-    @must_not_exist     bit=0
+    @must_not_exist     bit=0,
+    @test_copy          bit=0
 AS
 
 SET NOCOUNT ON;
 
 EXECUTE mostly_on.check_database @db=@db, @must_exist=0;
+
+IF (@test_copy=1 AND (@must_not_exist=0 OR @replace=1))
+    THROW 50060, N'A test copy is always restored as a new database.', 1;
 
 -- A copy restored under a new name never replaces a database that is already there.
 IF (@must_not_exist=1 AND DB_ID(@db) IS NOT NULL) BEGIN;
@@ -352,6 +401,19 @@ DECLARE @sql nvarchar(max)=
     +ISNULL(@move, N'')+N';';
 
 EXECUTE sys.sp_executesql @sql, N'@db sysname, @path nvarchar(400)', @db=@db, @path=@path;
+
+IF (@test_copy=1) BEGIN;
+    -- Rows of copies dropped by hand; one with this name is stale too, as the database did not exist before.
+    DELETE tc
+    FROM mostly_on.test_copies AS tc
+    WHERE tc.database_name=@db
+       OR NOT EXISTS (SELECT NULL FROM sys.databases AS d WHERE d.name=tc.database_name);
+
+    INSERT INTO mostly_on.test_copies (database_name, database_id, create_date)
+    SELECT d.name, d.database_id, CONVERT(datetime2(3), d.create_date)
+    FROM sys.databases AS d
+    WHERE d.name=@db;
+END;
 
 GO
 
@@ -552,6 +614,90 @@ IF (@kill IS NOT NULL) EXECUTE sys.sp_executesql @kill;
 
 DECLARE @sql nvarchar(max)=N'DROP DATABASE '+QUOTENAME(@db)+N';';
 EXECUTE sys.sp_executesql @sql;
+
+GO
+
+-- --- test restores -----------------------------------------------------------
+-- Only for a test copy restore_database created (mostly_on.is_test_copy).
+
+-- Brings a test copy online and gives it to mostly_on_test_owner.
+CREATE PROCEDURE mostly_on.recover_test_copy
+    @db                 sysname
+AS
+
+SET NOCOUNT ON;
+
+EXECUTE mostly_on.check_database @db=@db;
+
+IF (mostly_on.is_test_copy(@db)=0) BEGIN;
+    DECLARE @message nvarchar(2048)=N'Mostly-On only does this with a test copy it restored itself, and '+@db+N' is not one.';
+    THROW 50061, @message, 1;
+END;
+
+IF (EXISTS (SELECT NULL FROM sys.databases AS d WHERE d.name=@db AND d.state_desc=N'RESTORING'))
+    RESTORE DATABASE @db WITH RECOVERY;
+
+DECLARE @sql nvarchar(max)=N'ALTER AUTHORIZATION ON DATABASE::'+QUOTENAME(@db)+N' TO mostly_on_test_owner;';
+EXECUTE sys.sp_executesql @sql;
+
+GO
+
+-- DBCC CHECKDB of a test copy, as its owner mostly_on_test_owner (CHECKDB needs
+-- db_owner). TABLERESULTS: one row per message; errors have Level 16 or more.
+CREATE PROCEDURE mostly_on.check_integrity
+    @db                 sysname
+AS
+
+SET NOCOUNT ON;
+
+EXECUTE mostly_on.check_database @db=@db;
+
+IF (mostly_on.is_test_copy(@db)=0) BEGIN;
+    DECLARE @message nvarchar(2048)=N'Mostly-On only checks a test copy it restored itself, and '+@db+N' is not one.';
+    THROW 50061, @message, 1;
+END;
+
+IF (NOT EXISTS (SELECT NULL
+                FROM sys.databases AS d
+                WHERE d.name=@db
+                  AND d.state_desc=N'ONLINE'
+                  AND d.owner_sid=SUSER_SID(N'mostly_on_test_owner'))) BEGIN;
+    DECLARE @state nvarchar(2048)=N'The test copy '+@db+N' must be online and owned by mostly_on_test_owner first (recover_test_copy).';
+    THROW 50062, @state, 1;
+END;
+
+EXECUTE AS LOGIN=N'mostly_on_test_owner';
+DBCC CHECKDB (@db) WITH NO_INFOMSGS, ALL_ERRORMSGS, TABLERESULTS;
+REVERT;
+
+GO
+
+-- Drops a test copy, whatever its state; its users are disconnected first.
+CREATE PROCEDURE mostly_on.drop_test_copy
+    @db                 sysname
+AS
+
+SET NOCOUNT ON;
+
+EXECUTE mostly_on.check_database @db=@db;
+
+IF (mostly_on.is_test_copy(@db)=0) BEGIN;
+    DECLARE @message nvarchar(2048)=N'Mostly-On only drops a test copy it restored itself, and '+@db+N' is not one.';
+    THROW 50061, @message, 1;
+END;
+
+DECLARE @kill nvarchar(max);
+SELECT @kill=STRING_AGG(CAST(N'KILL '+CONVERT(nvarchar(11), s.session_id)+N';' AS nvarchar(max)), N'')
+FROM sys.dm_exec_sessions AS s
+WHERE s.database_id=DB_ID(@db)
+  AND s.session_id!=@@SPID;
+
+IF (@kill IS NOT NULL) EXECUTE sys.sp_executesql @kill;
+
+DECLARE @sql nvarchar(max)=N'DROP DATABASE '+QUOTENAME(@db)+N';';
+EXECUTE sys.sp_executesql @sql;
+
+DELETE FROM mostly_on.test_copies WHERE database_name=@db;
 
 GO
 

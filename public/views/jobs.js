@@ -47,7 +47,7 @@ async function stopJob(j) {
 async function deleteJob(j) {
     return formDialog({
         title: `Delete job ${j.name}?`,
-        fields: [h('p', 'Its past runs stay in Operations and Events.')],
+        fields: [h('p', 'Its past runs stay in Activity.')],
         submitLabel: 'Delete job',
         danger: true,
         onSubmit: () => del(`/api/jobs/${j.id}`),

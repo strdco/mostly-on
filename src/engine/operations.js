@@ -21,6 +21,8 @@ function emit(op) {
         type: op.type,
         status: op.status,
         databaseId: op.database_id,
+        serverId: op.server_id,
+        parentId: op.parent_id,
         currentStep: op.current_step,
         steps: op.steps,
     });

@@ -15,10 +15,11 @@ import * as serversRepo from '../store/repos/servers.js';
 import { log } from '../log.js';
 
 /** The helper procedure version this controller needs (helper_version() in the script). */
-export const HELPER_VERSION = 8;
+export const HELPER_VERSION = 9;
 
 // The helpers that back up or restore, and so count against a server's limit.
-const WORK = new Set(['take_backup', 'restore_database', 'restore_log', 'recover']);
+// CHECKDB of a test copy counts too: it reads the whole copy, much like a FULL backup.
+const WORK = new Set(['take_backup', 'restore_database', 'restore_log', 'recover', 'recover_test_copy', 'check_integrity']);
 
 function call(proc, params) {
     const names = Object.keys(params);
@@ -53,8 +54,10 @@ export function tailLog({ db, path, name, description, mode, continueAfterError 
 /**
  * RESTORE DATABASE ... WITH NORECOVERY; moves: [{ from: logical name, to: path }].
  * mustNotExist: refuse if a database of that name exists (copies under a new name).
+ * testCopy: the FULL of a test restore (needs mustNotExist); the helpers record the
+ * new database as a test copy, which only they may then check or drop.
  */
-export function restoreDatabase({ db, path, moves = [], replace = false, mustNotExist = false }) {
+export function restoreDatabase({ db, path, moves = [], replace = false, mustNotExist = false, testCopy = false }) {
     const params = {
         db: T.sysname(db),
         path: T.nvarchar(path, 400),
@@ -62,6 +65,7 @@ export function restoreDatabase({ db, path, moves = [], replace = false, mustNot
         replace: T.bit(replace),
     };
     if (mustNotExist) params.must_not_exist = T.bit(true);
+    if (testCopy) params.test_copy = T.bit(true);
     return call('restore_database', params);
 }
 
@@ -98,6 +102,15 @@ export function setState({ db, state }) {
 export function dropDatabase({ db }) {
     return call('drop_database', { db: T.sysname(db) });
 }
+
+/** Brings a test copy online (RECOVERY) and gives it to mostly_on_test_owner. */
+export const recoverTestCopy = ({ db }) => call('recover_test_copy', { db: T.sysname(db) });
+
+/** DBCC CHECKDB of a test copy: one row per message ({ Error, Level, MessageText, ... }); errors have Level 16 or more. */
+export const checkIntegrity = ({ db }) => call('check_integrity', { db: T.sysname(db) });
+
+/** Drops a test copy (any state); the procedure refuses any other database. */
+export const dropTestCopy = ({ db }) => call('drop_test_copy', { db: T.sysname(db) });
 
 export const headerOnly = ({ path }) => call('header_only', { path: T.nvarchar(path, 400) });
 export const fileListOnly = ({ path }) => call('filelist_only', { path: T.nvarchar(path, 400) });

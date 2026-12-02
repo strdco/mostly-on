@@ -20,6 +20,9 @@
 //   disk:<srv>:<volume>   little free space where a server keeps database files (public/views/space.js:
 //                         warning when amber, error when red)
 //   share:<path>          little free space on the backup share, as the controller sees it (same limits)
+//   test_restore:<db>     the newest test restore of a database (with test restores on) failed, or CHECKDB
+//                         found errors in it (error); CHECKDB could not finish, or the test server was
+//                         unreachable (warning). Resolves when a later test restore succeeds.
 // Database conditions are suppressed while a failover or reseed holds the
 // database (their own failure raises op:<id>), per-database checks on an
 // unreachable server are left to server:<srv>, and restore and lag checks on a
@@ -40,6 +43,8 @@ import { pendingDrop } from '../engine/auto-manage.js';
 import { lagOf } from '../engine/restore-loop.js';
 import { isBackupOnly, dbLabel, skippedTypes } from '../engine/backup-rules.js';
 import * as schedules from '../store/repos/schedules.js';
+import * as testRestores from '../store/repos/test-restores.js';
+import { backupsText } from '../engine/ops/test-restore.js';
 import { lagLimits } from '../../public/views/lag.js';
 import { spaceLevel, spaceText } from '../../public/views/space.js';
 import * as diskSpace from '../engine/disk-space.js';
@@ -64,7 +69,7 @@ function links() {
         base,
         db: (id) => `${base}/#/databases/${id}`,
         server: (id) => `${base}/#/servers/${id}`,
-        ops: `${base}/#/operations`,
+        activity: `${base}/#/activity`,
     };
 }
 
@@ -234,6 +239,13 @@ export function collectConditions() {
         });
     }
 
+    for (const db of databases.list()) {
+        if (!testRestores.getSchedule(db.id)?.enabled || pendingDrop(db.id)) continue;
+        const run = testRestores.latestFinished(db.id);
+        const c = run && testRestoreCondition(db, run, databases.primaryOf(db.id)?.server_name);
+        if (c) add({ ...c, key: `test_restore:${db.id}`, databaseId: db.id, serverId: run.server_id, link: link.db(db.id) });
+    }
+
     for (const f of foreign.allUnacknowledged()) {
         const local = f.backup_only_server_id != null; // no secondaries: only restoring by hand needs the file
         add({
@@ -251,17 +263,45 @@ export function collectConditions() {
 
     for (const o of ops.needingAttention()) {
         const name = o.database_id ? dbNames.get(o.database_id) : null;
+        // The advice once: an interrupted operation's error already says it.
+        const advice = /resume|resolve/i.test(o.error ?? '') ? '' : ' Resume it or mark it resolved.';
         add({
             key: `op:${o.id}`,
             kind: 'operation',
             severity: 'error',
-            message: `${OP_TITLES[o.type] || o.type} #${o.id}${name ? ` of ${name}` : ''} ${o.status === 'interrupted' ? 'was interrupted' : 'failed'}${o.error ? `: ${o.error.replace(/[.\s]+$/, '')}` : ''}. Resume it or mark it resolved.`,
+            message: `${OP_TITLES[o.type] || o.type} #${o.id}${name ? ` of ${name}` : ''} ${o.status === 'interrupted' ? 'was interrupted' : 'failed'}${o.error ? `: ${o.error.replace(/[.\s]+$/, '')}` : ''}.${advice}`,
             databaseId: o.database_id,
             serverId: o.server_id,
-            link: link.ops,
+            link: link.activity,
         });
     }
     return out;
+}
+
+/**
+ * The alert for a database's newest finished test restore, or null if it went well.
+ * Returns { kind, severity, message }.
+ */
+export function testRestoreCondition(db, run, primaryName = null) {
+    const label = dbLabel(db);
+    if (run.checkdb === 'errors') {
+        const where = primaryName ? `${label} on ${primaryName}` : label;
+        return {
+            kind: 'test_restore',
+            severity: 'error',
+            message:
+                `CHECKDB found ${plural(run.checkdb_errors ?? 0, 'consistency error')} in a test restore of ${label} (${backupsText(run)}). ` +
+                `The backup, and probably ${where}, is damaged: run DBCC CHECKDB on ${where} as soon as you can.`,
+        };
+    }
+    if (run.status === 'failed') {
+        const unreachable = /is unreachable/.test(run.error ?? '');
+        return { kind: 'test_restore', severity: unreachable ? 'warn' : 'error', message: `The test restore of ${label} on ${run.server_name} failed: ${run.error || 'unknown error'}` };
+    }
+    if (run.checkdb === 'failed') {
+        return { kind: 'test_restore', severity: 'warn', message: `The backups of ${label} restored fine on ${run.server_name}, but CHECKDB could not finish: ${run.checkdb_summary || 'unknown error'}` };
+    }
+    return null;
 }
 
 /**
@@ -279,9 +319,32 @@ export function confirmedFixed() {
     return out;
 }
 
+/**
+ * The Activity entry for an alert that was raised or resolved (w: the row as
+ * written, before: the row before it). Raised: at the alert's own level.
+ * Resolved: with how long it lasted. None for a failed operation: its own
+ * entry in Activity says it failed, and who resumed it or marked it resolved.
+ */
+export function alertEvent(w, before) {
+    if (w.kind === 'operation') return null;
+    const refs = { databaseId: w.database_id, serverId: w.server_id };
+    const data = { key: w.key, kind: w.kind, severity: w.severity };
+    if (w.status === 'active' && before?.status !== 'active') {
+        return events.add(w.severity === 'error' ? 'error' : 'warn', 'alert', `Alert raised: ${w.message}`, { ...refs, data });
+    }
+    if (w.status === 'resolved' && before?.status === 'active') {
+        const lasted = Math.max(0, Math.round((Date.parse(w.resolved_at) - Date.parse(w.first_seen_at)) / 1000));
+        return events.add('info', 'alert', `Alert resolved after ${formatDuration(lasted)}: ${w.message}`, {
+            ...refs,
+            data: { ...data, first_seen_at: w.first_seen_at, lasted_seconds: lasted },
+        });
+    }
+    return null;
+}
+
 function noticeLink(n, link) {
     if (n.link) return n;
-    if (n.kind === 'operation') return { ...n, link: link.ops };
+    if (n.kind === 'operation') return { ...n, link: link.activity };
     if (n.databaseId) return { ...n, link: link.db(n.databaseId) };
     if (n.serverId) return { ...n, link: link.server(n.serverId) };
     return n;
@@ -306,11 +369,7 @@ export async function tick(now = Date.now()) {
 
     if (writes.length) {
         getDb().transaction(() => writes.forEach((w) => alertsRepo.upsert(w)))();
-        for (const w of writes) {
-            const before = rows.get(w.key);
-            if (w.status === 'active' && before?.status !== 'active') events.add('info', 'alert', `Alert raised: ${w.message}`, { databaseId: w.database_id, serverId: w.server_id });
-            else if (w.status === 'resolved' && before?.status === 'active') events.add('info', 'alert', `Alert resolved: ${w.message}`, { databaseId: w.database_id, serverId: w.server_id });
-        }
+        for (const w of writes) alertEvent(w, rows.get(w.key));
         publish('alert.changed', {});
     }
     alertsRepo.purgeResolved(new Date(now - RESOLVED_KEEP_DAYS * 86_400_000).toISOString());
@@ -331,6 +390,7 @@ export async function tick(now = Date.now()) {
         delivery.nextAttemptAt = now + Math.min(60_000 * 2 ** (delivery.failures - 1), 30 * 60_000);
         // Once per failure streak; the retry keeps going with backoff.
         if (delivery.failures === 1) events.add('warn', 'notify', `Could not send a notification (${err.message}); retrying with backoff`);
+        publish('alert.changed', {}); // Activity shows that notifications are failing, and when the next attempt is
         return { writes, notices, sent: false, error: err.message };
     }
 }

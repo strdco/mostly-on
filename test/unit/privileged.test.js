@@ -22,6 +22,20 @@ test('every action is an EXEC of a helper procedure with parameters only', () =>
     assertOnlyPlaceholders(P.headerOnly({ path: '/b/f.bak' }), 'header_only');
     assertOnlyPlaceholders(P.fileListOnly({ path: '/b/f.bak' }), 'filelist_only');
     assertOnlyPlaceholders(P.purgeBackupHistory({ keepDays: 90 }), 'purge_backup_history');
+    assertOnlyPlaceholders(P.restoreDatabase({ db: evil, path: '/b/f.bak', mustNotExist: true, testCopy: true }), 'restore_database');
+    assertOnlyPlaceholders(P.recoverTestCopy({ db: evil }), 'recover_test_copy');
+    assertOnlyPlaceholders(P.checkIntegrity({ db: evil }), 'check_integrity');
+    assertOnlyPlaceholders(P.dropTestCopy({ db: evil }), 'drop_test_copy');
+});
+
+test('test copies: the FULL is flagged, and recovery and CHECKDB take a place in the server line', () => {
+    const c = P.restoreDatabase({ db: 'Sales_restore_test', path: '/b/f.bak', mustNotExist: true, testCopy: true });
+    assert.equal(c.params.test_copy.value, 1);
+    assert.equal(c.params.must_not_exist.value, 1);
+    assert.equal(P.restoreDatabase({ db: 'Sales', path: '/b/f.bak' }).params.test_copy, undefined);
+    assert.equal(P.recoverTestCopy({ db: 'x' }).work, true);
+    assert.equal(P.checkIntegrity({ db: 'x' }).work, true);
+    assert.equal(P.dropTestCopy({ db: 'x' }).work, false);
 });
 
 test('MOVE targets travel as one JSON parameter', () => {

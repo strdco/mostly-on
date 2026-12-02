@@ -223,6 +223,7 @@ export function removeOrRetire(id) {
     getDb().prepare('UPDATE servers SET removed_at=?, enabled=0, auto_manage=0, ship_to_server_id=NULL, updated_at=? WHERE id=?').run(now, now, id);
     getDb().prepare('UPDATE servers SET ship_to_server_id=NULL WHERE ship_to_server_id=?').run(id);
     getDb().prepare('DELETE FROM discovered_databases WHERE server_id=?').run(id);
+    getDb().prepare('DELETE FROM backups_not_needed WHERE server_id=?').run(id);
     return 'removed';
 }
 

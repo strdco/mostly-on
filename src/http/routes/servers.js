@@ -11,6 +11,7 @@ import { setupScriptFor } from '../../sql/setup-script.js';
 import { slotStatus } from '../../sql/slots.js';
 import { runPass } from '../../engine/auto-manage.js';
 import { log } from '../../log.js';
+import { serverRemoved } from '../../engine/test-restores.js';
 
 const ROLE_WORDS = { primary: ['primary copy', 'primary copies'], secondary: ['secondary copy', 'secondary copies'], diverged: ['out-of-sync copy', 'out-of-sync copies'] };
 
@@ -42,7 +43,7 @@ export function removeBlocker(id) {
     if (op) {
         return op.status === 'running' || op.status === 'queued'
             ? `Operation #${op.id} involving it is still running; wait until it has finished.`
-            : `Operation #${op.id} involving it stopped before it finished. Resume it or mark it resolved first (Operations page).`;
+            : `Operation #${op.id} involving it stopped before it finished. Resume it or mark it resolved first (Activity page).`;
     }
     return null;
 }
@@ -146,6 +147,7 @@ export function serverRoutes(router, { cfg }) {
         if (s.removed_at) return { ok: true };
         const blocker = removeBlocker(id);
         if (blocker) throw new HttpError(409, `${s.name} cannot be removed yet. ${blocker}`);
+        serverRemoved(s, { actor: actorOf(ctx) }); // before removing: its test restores no longer point at it
         const how = serversRepo.removeOrRetire(id);
         await resetPool(id);
         health.forget(id);

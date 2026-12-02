@@ -56,3 +56,38 @@ test('default schedules as stored: only the DIFF default can be off', async () =
     assert.equal('enabled' in defaultScheduleValue('schedule.default_log', { kind: 'interval', interval_minutes: 5, enabled: false }, {}), false, 'FULL and LOG are never optional');
     assert.throws(() => defaultScheduleValue('schedule.default_full', null, {}), /must be a schedule/);
 });
+
+test('every N days: counted from the start date, at the same local time across a DST change', () => {
+    const s = { kind: 'days', every_days: 3, at_time: '02:00', start_date: '2027-03-20' };
+    // Before the start date: the start date itself.
+    assert.deepEqual(nextRun(s, at(2027, 3, 1, 12, 0)), at(2027, 3, 20, 2, 0));
+    // Then every third day. The cycle crosses the DST change of 28 March 2027 (Europe) without
+    // moving: still every third calendar day, at 02:00 local time.
+    assert.deepEqual(nextRun(s, at(2027, 3, 20, 2, 0)), at(2027, 3, 23, 2, 0));
+    assert.deepEqual(nextRun(s, at(2027, 3, 23, 2, 0)), at(2027, 3, 26, 2, 0));
+    assert.deepEqual(nextRun(s, at(2027, 3, 26, 2, 0)), at(2027, 3, 29, 2, 0));
+    assert.deepEqual(nextRun(s, at(2027, 3, 29, 2, 0)), at(2027, 4, 1, 2, 0));
+    // A start date in the past: the cycle simply goes on from it.
+    const past = { ...s, start_date: '2026-11-20' };
+    assert.deepEqual(nextRun(past, at(2026, 12, 1, 10, 0)), at(2026, 12, 2, 2, 0));
+    assert.deepEqual(nextRun(past, at(2026, 12, 2, 1, 59)), at(2026, 12, 2, 2, 0));
+});
+
+test('schedule validation: only the kinds asked for; every N days needs a count and a real start date', () => {
+    const tests = { kinds: ['daily', 'weekly', 'days'] };
+    assert.throws(() => validateSchedule({ kind: 'interval', interval_minutes: 5 }, tests), /kind must be daily, weekly or days/);
+    assert.throws(() => validateSchedule({ kind: 'days', at_time: '02:00', every_days: 3, start_date: '2026-12-02' }), /kind must be interval, daily or weekly/, 'backups and jobs: no "days"');
+    assert.deepEqual(validateSchedule({ kind: 'days', at_time: '02:00', every_days: 3, start_date: '2026-12-02' }, tests), {
+        enabled: 1,
+        kind: 'days',
+        at_time: '02:00',
+        interval_minutes: null,
+        weekday: null,
+        every_days: 3,
+        start_date: '2026-12-02',
+    });
+    assert.throws(() => validateSchedule({ kind: 'days', at_time: '02:00', every_days: 1, start_date: '2026-12-02' }, tests), /every_days must be 2-365/);
+    assert.throws(() => validateSchedule({ kind: 'days', at_time: '02:00', every_days: 3, start_date: '2026-02-30' }, tests), /start_date/);
+    assert.throws(() => validateSchedule({ kind: 'days', at_time: '02:00', every_days: 3 }, tests), /start_date/);
+    assert.equal('every_days' in validateSchedule({ kind: 'daily', at_time: '02:00' }, tests), false);
+});

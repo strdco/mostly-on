@@ -40,6 +40,7 @@ import { translatePath, backupRelDir } from '../../paths.js';
 import { isBackupOnly, dbLabel } from '../backup-rules.js';
 import { pathOpts } from '../context.js';
 import { publish } from '../../bus.js';
+import { followFailover } from '../test-restores.js';
 
 /** applyAvailableLogs until it stops for a reason other than "more to do" (one pass stops after 1000 logs). */
 async function applyAll(args) {
@@ -331,6 +332,7 @@ function plannedSteps({ db, oldServer, target, holder }) {
                 const patch = { position_lsn: o?.position ?? null, position_fork_guid: o?.forkGuid ?? null };
                 if (!back.ok) Object.assign(patch, { chain_state: 'needs_reseed', chain_reason: back.reason });
                 databases.swapPrimary(db.id, { newPrimaryId: target.id, oldPrimaryId: oldServer.id, oldPrimaryRole: 'secondary', oldPrimaryPatch: patch });
+                followFailover(db, { newPrimary: target, oldPrimary: oldServer, operationId: ctx.op.id });
                 events.add('warn', 'failover', `${target.name} is now the primary of ${db.name}; ${oldServer.name} is a secondary`, { databaseId: db.id, serverId: target.id, operationId: ctx.op.id });
                 publish('database.changed', { databaseId: db.id });
                 return `${forkNote}. ${oldServer.name} is now a secondary`;
@@ -481,6 +483,7 @@ function forcedSteps({ db, oldServer, target, holder, tailLog = 'best_effort' })
                     oldPrimaryRole: 'diverged',
                     oldPrimaryPatch: { chain_reason: `After failover #${ctx.op.id} to ${target.name}, this copy may hold transactions that ${target.name} does not have` },
                 });
+                followFailover(db, { newPrimary: target, oldPrimary: oldServer, operationId: ctx.op.id });
                 events.add('warn', 'failover', `${target.name} is now the primary of ${db.name}; the copy on ${oldServer.name} is out of sync and must be reinitialized (Reinitialize)`, {
                     databaseId: db.id,
                     serverId: target.id,

@@ -317,6 +317,40 @@ export function seedSteps({ db, target, params }) {
     return params.reseed ? [safetyBackupStep({ db, target, params }), ...steps] : steps;
 }
 
+// SQL Server recovers a database when it starts, and whenever it reopens one that
+// closed itself (AUTO_CLOSE, the default on Express). The safety backup waits that out.
+export const RECOVERY_WAIT_MS = 5 * 60_000;
+const RECOVERY_POLL_MS = 2000;
+
+/**
+ * readState() (a dbRestoreState) once SQL Server has finished recovering the
+ * database, or when waitMs has passed. onWait is called once if it has to wait.
+ */
+export async function waitForRecovery(readState, { waitMs = RECOVERY_WAIT_MS, pollMs = RECOVERY_POLL_MS, onWait = () => {} } = {}) {
+    let live = await readState();
+    if (live?.state !== 'RECOVERING') return live;
+    onWait();
+    const deadline = Date.now() + waitMs;
+    while (live?.state === 'RECOVERING' && Date.now() < deadline) {
+        await sleep(pollMs);
+        live = await readState();
+    }
+    return live;
+}
+
+/**
+ * Why no safety backup can be taken of a copy in this state, or null. The step
+ * then stops, before anything is replaced: the person asked for the backup, so
+ * Reinitialize never goes on without it (it may hold the only copy of some
+ * transactions). Still RECOVERING after the wait, SUSPECT, RECOVERY_PENDING,
+ * EMERGENCY ... An OFFLINE copy is brought online for the backup.
+ */
+export function safetyBackupBlocker(live, dbName, serverName) {
+    if (['ONLINE', 'OFFLINE'].includes(live.state)) return null;
+    const waited = live.state === 'RECOVERING' ? ` after ${Math.round(RECOVERY_WAIT_MS / 60_000)} minutes of waiting for SQL Server to recover it` : '';
+    return `${dbName} is ${live.state} on ${serverName}${waited}, so the safety backup cannot be taken`;
+}
+
 /**
  * Reseed of a diverged copy (D9): a COPY_ONLY backup of it goes to
  * <root>/<db>/DIVERGED/ before it is replaced. Retention never deletes these
@@ -340,17 +374,19 @@ function safetyBackupStep({ db, target, params }) {
             return `The safety backup was taken before the interruption; recorded as #${file.id}`;
         },
         run: async (ctx) => {
-            const live = await inspect.dbRestoreState(target.id, db.name);
+            const live = await waitForRecovery(() => inspect.dbRestoreState(target.id, db.name), {
+                onWait: () => ctx.progress(`${db.name} is RECOVERING on ${target.name}: waiting for SQL Server to finish recovering it`),
+            });
             if (!live) return `Nothing to back up: ${db.name} does not exist on ${target.name}`;
             if (live.restoring) {
                 return `Skipped: the copy on ${target.name} was still receiving logs, so it cannot be backed up, and it holds nothing the primary does not have.`;
             }
+            const blocker = safetyBackupBlocker(live, db.name, target.name);
+            if (blocker) throw new Error(blocker);
             let note = '';
             if (live.state === 'OFFLINE') {
                 await P.run(target.id, P.setState({ db: db.name, state: 'ONLINE_RESTRICTED' }), { timeoutMs: 300_000 });
                 note = ' (brought ONLINE in RESTRICTED_USER mode for the backup)';
-            } else if (live.state !== 'ONLINE') {
-                return `Skipped: ${db.name} is ${live.state} on ${target.name} and cannot be backed up`;
             }
             ensureDir(target, backupRelDir(db.name, 'DIVERGED'));
             const relPath = uniqueRelPath(db, 'DIVERGED', target);

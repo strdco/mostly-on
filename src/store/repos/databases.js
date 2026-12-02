@@ -245,9 +245,14 @@ export function manage({ name, familyGuid, primaryServerId, backupOnly = false, 
             .prepare("INSERT INTO database_replicas (database_id, server_id, role, chain_state, updated_at) VALUES (?, ?, 'primary', 'ok', ?)")
             .run(row.id, primaryServerId, now);
         defaultSchedules(row.id, { fullOnly });
+        // Test restores are opt-in: managed again, they start off.
+        getDb().prepare('DELETE FROM test_restore_schedules WHERE database_id=?').run(row.id);
         // A log-shipped name is managed on every server; a backups-only one only on its own.
-        if (backupOnly) getDb().prepare('DELETE FROM discovered_databases WHERE name=? AND server_id=?').run(name, primaryServerId);
-        else getDb().prepare('DELETE FROM discovered_databases WHERE name=?').run(name);
+        // Managed, it needs backups: a "Does not need backup" mark goes too.
+        for (const table of ['discovered_databases', 'backups_not_needed']) {
+            if (backupOnly) getDb().prepare(`DELETE FROM ${table} WHERE name=? AND server_id=?`).run(name, primaryServerId);
+            else getDb().prepare(`DELETE FROM ${table} WHERE name=?`).run(name);
+        }
         return get(row.id);
     });
 }
@@ -270,6 +275,7 @@ export function unmanage(id, { stoppedBy = 'person' } = {}) {
     tx(() => {
         getDb().prepare("UPDATE databases SET status='unmanaged', stopped_by=?, auto_seed=0, updated_at=? WHERE id=?").run(stoppedBy, nowIso(), id);
         getDb().prepare('UPDATE schedules SET enabled=0 WHERE database_id=?').run(id);
+        getDb().prepare('UPDATE test_restore_schedules SET enabled=0, next_run_at=NULL WHERE database_id=?').run(id);
         getDb().prepare('DELETE FROM database_replicas WHERE database_id=?').run(id);
     });
 }
@@ -331,20 +337,48 @@ export function syncDiscovered(serverId, dbs) {
     });
 }
 
+/**
+ * backups_not_needed: the person's "Does not need backup" mark ({ reason, note,
+ * created_at, created_by }), or null. Whether it still applies is for
+ * public/views/unmanaged.js to say (a read-only mark lapses once it is writable).
+ */
 export function discovered({ includeDismissed = false } = {}) {
     return getDb()
         .prepare(
             `SELECT dd.server_id, s.name AS server_name, dd.name, dd.recovery_model, dd.state, dd.has_log_chain,
-                    dd.first_seen_at, dd.last_seen_at, dd.dismissed_at
+                    dd.first_seen_at, dd.last_seen_at, dd.dismissed_at,
+                    bnn.reason AS bnn_reason, bnn.note AS bnn_note, bnn.created_at AS bnn_created_at, bnn.created_by AS bnn_created_by
              FROM discovered_databases AS dd JOIN servers AS s ON s.id=dd.server_id
+             LEFT JOIN backups_not_needed AS bnn ON bnn.server_id=dd.server_id AND bnn.name=dd.name
              ${includeDismissed ? '' : 'WHERE dd.dismissed_at IS NULL'}
              ORDER BY dd.name, s.name`,
         )
         .all()
-        .map((r) => {
+        .map(({ bnn_reason, bnn_note, bnn_created_at, bnn_created_by, ...r }) => {
             const manageAs = manageKind({ name: r.name, recoveryModel: r.recovery_model });
-            return { ...r, has_log_chain: !!r.has_log_chain, system: isSystemName(r.name), manage_as: manageAs, shippable: manageAs === 'shipped' };
+            return {
+                ...r,
+                has_log_chain: !!r.has_log_chain,
+                system: isSystemName(r.name),
+                manage_as: manageAs,
+                shippable: manageAs === 'shipped',
+                backups_not_needed: bnn_reason ? { reason: bnn_reason, note: bnn_note, created_at: bnn_created_at, created_by: bnn_created_by } : null,
+            };
         });
+}
+
+/**
+ * "Does not need backup" on a database Mostly-On does not manage: replaces any
+ * earlier mark (a read-only one that lapsed when it became writable, say).
+ * reason: 'recreatable' or 'read_only'; by: who said so.
+ */
+export function setBackupsNotNeeded(serverId, name, { reason, note = null, by = null }) {
+    getDb()
+        .prepare(
+            `INSERT INTO backups_not_needed (server_id, name, reason, note, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (server_id, name) DO UPDATE SET reason=excluded.reason, note=excluded.note, created_at=excluded.created_at, created_by=excluded.created_by`,
+        )
+        .run(serverId, name, reason, note || null, nowIso(), by);
 }
 
 export function getDiscovered(serverId, name) {

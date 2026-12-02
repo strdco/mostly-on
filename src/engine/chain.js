@@ -151,18 +151,17 @@ export function reachable({ files, position, forkGuid = null, lineage = null }) 
     const logs = files.filter((f) => f.type === 'LOG' && f.first_lsn && f.last_lsn && onLineage(f, lineage));
     let pos = position;
     let fork = forkGuid;
-    let lastFile = null;
-    let count = 0;
+    const walked = [];
+    const result = (gap) => ({ position: pos, lastFile: walked.at(-1) ?? null, files: walked.length, logs: walked, gap });
     for (let i = 0; i < 100_000; i++) {
         const next = nextLog({ files: logs, position: pos, forkGuid: fork, lineage });
-        if (next.status === 'caught_up') return { position: pos, lastFile, files: count, gap: null };
-        if (next.status === 'broken') return { position: pos, lastFile, files: count, gap: next.reason };
-        lastFile = next.file;
+        if (next.status === 'caught_up') return result(null);
+        if (next.status === 'broken') return result(next.reason);
+        walked.push(next.file);
         pos = next.file.last_lsn;
         fork = next.file.recovery_fork_guid || fork;
-        count++;
     }
-    return { position: pos, lastFile, files: count, gap: 'Too many log backups to check' };
+    return result('Too many log backups to check');
 }
 
 /**
@@ -177,6 +176,19 @@ export function chainGap(files, position, lineage = null) {
 /** newestBase() restricted to backups on the active lineage. */
 export function newestBaseOnLineage(files, lineage) {
     return newestBase(files.filter((f) => onLineage(f, lineage)));
+}
+
+/**
+ * What a test restore restores: the newest FULL on the active lineage, its
+ * newest DIFF, then every log backup after it up to the newest one.
+ * Returns { full, diff, logs } or { problem } (no FULL yet, or a gap in the logs).
+ */
+export function latestChain({ files, lineage = null }) {
+    const base = newestBaseOnLineage(files, lineage);
+    if (!base) return { problem: 'There is no FULL backup on the backup share yet.' };
+    const r = reachable({ files, position: base.position, lineage });
+    if (r.gap) return { problem: `Some log backups after ${(base.diff ?? base.full).rel_path} cannot be restored: ${r.gap}` };
+    return { full: base.full, diff: base.diff, logs: r.logs };
 }
 
 /** Protects the newest restorable chain and what secondaries still need; returns why nothing may go, if so. */

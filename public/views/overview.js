@@ -1,10 +1,9 @@
-import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip, formatTime } from '../dom.js';
+import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip, formatTime, menuButton } from '../dom.js';
 import { get, post } from '../api.js';
-import { activeAlertsCallout } from './alerts.js';
 import { stopManagingBlocker, stopManagingDialog } from './database.js';
 import { lagLimits, delayText, restoresPaused } from './lag.js';
 import { describeSchedule } from './schedule.js';
-import { unmanagedHealth, unmanagedNotApplicable, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
+import { unmanagedHealth, unmanagedNotApplicable, backupsNotNeeded, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
 import { spaceLevel, spaceShort, SPACE_RULE } from './space.js';
 
 // As in engine/backup-rules.js (the dashboard does not import engine code).
@@ -24,7 +23,7 @@ const STATE_TEXT = {
 /** Plain-language state of one copy of a database, coloured by whether it is what its role needs. */
 export function stateText(live, role) {
     if (!live) return 'not found';
-    if (live.isInStandby) return 'read-only copy';
+    if (live.isInStandby) return 'read-only';
     if (role === 'primary' && live.state === 'RESTORING') return 'not online (RESTORING)';
     return STATE_TEXT[live.state] || live.state.toLowerCase();
 }
@@ -52,7 +51,7 @@ export function stateHelp(live, role, delayMinutes = 0) {
             if (role === 'diverged') return 'Online and writable: applications may be writing to this old copy instead of the primary (split brain). Take it offline or reinitialize it.';
             return 'Online and writable, so it no longer receives log backups from the primary. A secondary should be receiving (RESTORING). Reinitialize it.';
         case 'RESTORING':
-            if (role === 'primary') return 'Not online: applications cannot use the database. A failover or restore may have stopped halfway; check Operations.';
+            if (role === 'primary') return 'Not online: applications cannot use the database. A failover or restore may have stopped halfway; check Activity.';
             if (role === 'diverged') return 'Restoring and not in use. Reinitialize it to make it a secondary again.';
             if (kept) return `Receiving: SQL Server restores the primary's log backups into this copy. Nobody can query it.${kept}`;
             return 'Receiving: SQL Server restores the primary\'s log backups into this copy. Nobody can query it; it is ready to take over in a failover. This is how a secondary should be.';
@@ -86,12 +85,35 @@ export function ageBadge(iso, expectMinutes) {
     return badge(ago(iso), kind);
 }
 
+/** How long a test restore or CHECKDB took: a small database restores in under a second, which is not "0s". */
+export function restoreTime(seconds) {
+    if (seconds === null || seconds === undefined) return '–';
+    return seconds < 1 ? 'under 1s' : formatDuration(Math.round(seconds));
+}
+
 export function formatDuration(seconds) {
     if (seconds === null || seconds === undefined) return '–';
     if (seconds < 60) return `${seconds}s`;
     if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
     if (seconds < 86400) return `${(seconds / 3600).toFixed(1)}h`;
     return `${(seconds / 86400).toFixed(1)}d`;
+}
+
+/** The active alerts at the top of the Overview, in short (Activity has the details and the actions), or nothing. */
+function activeAlertsCallout(alerts) {
+    const active = alerts.filter((a) => a.status === 'active');
+    if (!active.length) return null;
+    const errors = active.some((a) => a.severity === 'error');
+    const since = (iso) => formatDuration(Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000)));
+    return h(
+        errors ? 'div.callout.err' : 'div.callout.warn',
+        h('strong', `${active.length} active alert${active.length === 1 ? '' : 's'}. `),
+        h('a', { href: '#/activity' }, 'See them in Activity'),
+        h(
+            'ul',
+            active.map((a) => h('li', badge(a.severity === 'error' ? 'error' : 'warning', a.severity === 'error' ? 'err' : 'warn'), ' ', a.message, ' ', h('span.muted', `(for ${since(a.first_seen_at)})`))),
+        ),
+    );
 }
 
 /** What is running on a database, in words (the API reports internal lock names). */
@@ -267,14 +289,81 @@ function unmanagedHelp(d, x) {
         );
     }
     const none = x.kind === 'err' ? 'shows no backup of it at all' : `shows no full or differential backup of it from the last ${RECENT_BACKUP_DAYS} days`;
-    return `Mostly-On does not manage ${d.name}, and ${history} ${none}, from any tool. If another tool should back it up, check that tool; or configure Mostly-On to manage it.`;
+    const skip = d.read_only
+        ? `If it was backed up before it was made read-only, choose "Does not need backup" in its ⋯ menu.`
+        : `If it needs no backups (it can be recreated), choose "Does not need backup" in its ⋯ menu.`;
+    return `Mostly-On does not manage ${d.name}, and ${history} ${none}, from any tool. If another tool should back it up, check that tool; or configure Mostly-On to manage it. ${skip}`;
+}
+
+/** What a "no backup needed" chip means: who said so, when, why, and how to undo it. */
+function notNeededHelp(d, m) {
+    return [
+        `${m.created_by ?? 'Someone'} marked ${d.name} as not needing backups on `,
+        timeTag(m.created_at),
+        '.',
+        m.note ? [' Their note: ', h('q', m.note), '.'] : null,
+        ` Mostly-On does not warn that it is not backed up${m.reason === 'read_only' ? ' while it stays read-only' : ''}. To resume backups, start managing it with Mostly-On.`,
+    ];
 }
 
 export function expectedMinutes(schedule) {
     if (!schedule?.enabled) return null;
     if (schedule.kind === 'interval') return schedule.interval_minutes;
     if (schedule.kind === 'daily') return 24 * 60;
+    if (schedule.kind === 'days') return schedule.every_days * 24 * 60;
     return 7 * 24 * 60;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** The Last TEST cell, with the restore icon while a test restore runs. */
+export function lastTestCell(d) {
+    const running = d.test_restore?.running;
+    return withActivity(lastTestBadge(d), running && 'restore', running ? `A test restore is running now on ${running.serverName}` : '');
+}
+
+/** A failed test restore that only failed because its server could not be reached (a warning, as its alert is). */
+const unreachableOnly = (run) => /is unreachable/.test(run?.error ?? '');
+
+/**
+ * The "Last TEST" cell: how long ago the newest test restore ran. Red when it
+ * failed or CHECKDB found errors; amber when CHECKDB could not finish;
+ * otherwise it ages against its schedule like the backup columns. The tooltip
+ * says how long the restore took (without CHECKDB). Nothing for a database
+ * whose backups were never test restored.
+ */
+export function lastTestBadge(d) {
+    const t = d.test_restore;
+    const s = t?.schedule;
+    const last = t?.last;
+    if (!last) {
+        if (t?.running) return badge('running');
+        if (!s?.enabled) return null;
+        return tipBadge('not yet', '', ['Test restores are on, and none has run yet. The first one is due ', timeTag(s.next_run_at), '.']);
+    }
+    const at = last.finished_at;
+    const took = restoreTime(last.restore_seconds);
+    if (last.checkdb === 'errors') {
+        return tipBadge(ago(at), 'err', [
+            `CHECKDB found ${plural(last.checkdb_errors ?? 0, 'consistency error')} in the copy restored on ${last.server_name}, `,
+            timeTag(at),
+            `. The restore took ${took}. The database page says more.`,
+        ]);
+    }
+    if (last.status === 'failed') {
+        return tipBadge(ago(at), unreachableOnly(last) ? 'warn' : 'err', ['The test restore on ', last.server_name, ' failed, ', timeTag(at), `: ${last.error ?? 'unknown error'}`]);
+    }
+    const expect = s?.enabled ? expectedMinutes(s) : null;
+    const mins = (Date.now() - new Date(at).getTime()) / 60000;
+    const age = !expect ? 0 : mins > expect * 3 ? 2 : mins > expect * 1.5 ? 1 : 0;
+    const level = Math.max(age, last.checkdb === 'failed' ? 1 : 0);
+    const kind = level ? ['', 'warn', 'err'][level] : expect ? 'ok' : '';
+    const checked = {
+        ok: ' CHECKDB found no errors.',
+        failed: ` CHECKDB could not finish: ${last.checkdb_summary ?? 'unknown error'}`,
+        stopped: ` CHECKDB did not run: ${last.server_name} had become the primary.`,
+    }[last.checkdb];
+    return tipBadge(ago(at), kind, [`Restore took ${took} on ${last.server_name}, `, timeTag(at), '.', checked ?? '']);
 }
 
 /**
@@ -356,6 +445,10 @@ export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
         if (mins > expect * 3) flag(2, `last ${t} backup ${ago(at)}`);
         else if (mins > expect * 1.5) flag(1, `last ${t} backup ${ago(at)}`);
     }
+    const lastTest = d.test_restore?.schedule?.enabled ? d.test_restore.last : null;
+    if (lastTest?.checkdb === 'errors') flag(2, `CHECKDB found ${plural(lastTest.checkdb_errors ?? 0, 'error')} in its last test restore`);
+    else if (lastTest?.status === 'failed') flag(unreachableOnly(lastTest) ? 1 : 2, 'its last test restore failed');
+    else if (lastTest?.checkdb === 'failed') flag(1, 'CHECKDB could not finish in its last test restore');
     // Without secondaries (backups only), a log backup taken elsewhere only matters for a restore by hand.
     if (d.foreignLogBackups) flag(d.backup_only ? 1 : 2, 'log backup taken outside Mostly-On');
     const mine = alerts.filter((a) => a.database_id === d.id);
@@ -454,8 +547,14 @@ export function overviewView() {
                         cell: (d) => {
                             if (!d.managed) {
                                 // Only when backups are missing: Mostly-On does not look after it, so it is never "healthy".
+                                // Marked "Does not need backup": a neutral chip, so the decision stays in sight.
                                 const x = d.backupHealth;
-                                return x ? [tipBadge(x.label, x.kind, unmanagedHelp(d, x)), x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null] : null;
+                                const mark = backupsNotNeeded(d);
+                                return [
+                                    mark ? tipBadge('never backed up', '', notNeededHelp(d, mark)) : null,
+                                    mark && x ? ' ' : null,
+                                    x ? [tipBadge(x.label, x.kind, unmanagedHelp(d, x)), x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null] : null,
+                                ];
                             }
                             const x = health.get(d.id);
                             // Backups and restores show as icons in their own columns; only the rest needs a line here.
@@ -498,6 +597,11 @@ export function overviewView() {
                         className: 'col-age',
                         cell: (d) => (d.managed ? withActivity(lastBackupBadge(d, t), d.busy.includes(t.toLowerCase()) && 'backup', `A ${t} backup is running now`) : unmanagedBackupBadge(d, t)),
                     })),
+                    {
+                        label: 'Last TEST',
+                        className: 'col-age',
+                        cell: (d) => (d.managed ? lastTestCell(d) : null),
+                    },
                 ],
             }),
         );
@@ -568,7 +672,61 @@ export function overviewView() {
               });
         // The "backups only" tag goes under Secondaries.
         if (d.managed) return h('div.db-name', sw, h('a', { href: `#/databases/${d.id}` }, d.name));
-        return h('div.db-name', sw, h('span', d.name));
+        return h('div.db-name', sw, h('span', d.name), rowMenu(d));
+    }
+
+    /**
+     * The ⋯ menu of a database Mostly-On does not manage, only while "Does not need
+     * backup" would quiet its chip (not for "no log backups": that is about disk space).
+     */
+    function rowMenu(d) {
+        if (!d.backupHealth?.backupsMissing) return null;
+        return menuButton(
+            [h('span', { 'aria-hidden': 'true' }, '⋯'), h('span.visually-hidden', `Actions for ${d.name} on ${d.server_name}`)],
+            [{ label: 'Does not need backup…', onSelect: () => notNeeded(d) }],
+            { className: '.row-menu', caret: false },
+        );
+    }
+
+    /**
+     * "Does not need backup": stops the warnings that it is not backed up. Why depends on
+     * its state now (the server decides the same way): read-only, it was backed up before
+     * it was made read-only (and is warned about again if it becomes writable); otherwise
+     * it can be recreated. The "no log backups" warning stays: it is about disk space.
+     */
+    async function notNeeded(d) {
+        const ro = !!d.read_only;
+        const logGrows = !ro && d.recovery_model === 'FULL' && d.has_log_chain && !unmanagedNotApplicable(d, 'LOG');
+        const note = h('input', { type: 'text', name: 'note', maxlength: 500, autocomplete: 'off' });
+        const res = await formDialog({
+            title: `Stop warning about backups of ${d.name}?`,
+            fields: [
+                ro
+                    ? h(
+                          'p',
+                          `${d.name} on ${d.server_name} is read-only. A backup taken after its last change, before it was made read-only, still restores it exactly as it is now, ` +
+                              `even though SQL Server's backup history no longer shows it. Mostly-On warns again if ${d.name} becomes writable.`,
+                      )
+                    : h(
+                          'p',
+                          `Mostly-On will stop warning you that there is no recent backup of ${d.name}. `,
+                      ),
+                ro ? field('Where is that backup?', note, 'Optional, but whoever restores it one day will need to know.') : null,
+                logGrows
+                    ? h(
+                          'div.callout.note',
+                          h('p', `${d.name} is in FULL recovery, so its log file keeps growing until a log backup is taken. Mostly-On still warns about that. If it needs no backups, switch it to SIMPLE recovery.`),
+                      )
+                    : null,
+                h('p.muted', `Managing the database with Mostly-On will resume monitoring for backups.`),
+            ].filter((x) => x !== null),
+            submitLabel: 'Stop warning',
+            onSubmit: (v) => post('/api/discovered/backups-not-needed', { server_id: d.server_id, name: d.name, note: v.note }),
+        });
+        if (res) {
+            toast(`Mostly-On no longer warns about the backups of ${d.name} on ${d.server_name}`, 'ok');
+            load().catch(() => {});
+        }
     }
 
     let defaults = null; // the default schedules (/api/info), for the Manage dialog

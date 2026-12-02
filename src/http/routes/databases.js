@@ -2,6 +2,9 @@ import { HttpError, idParam, actorOf } from '../router.js';
 import * as databases from '../../store/repos/databases.js';
 import * as backups from '../../store/repos/backups.js';
 import * as schedules from '../../store/repos/schedules.js';
+import * as testRestoresRepo from '../../store/repos/test-restores.js';
+import * as testRestores from '../../engine/test-restores.js';
+import { checkdbOffered } from '../../engine/ops/test-restore.js';
 import * as foreign from '../../store/repos/foreign.js';
 import * as ops from '../../store/repos/operations.js';
 import * as events from '../../store/repos/events.js';
@@ -14,7 +17,7 @@ import { validateSchedule } from '../../engine/schedule-math.js';
 import { holders } from '../../engine/locks.js';
 import { lagOf } from '../../engine/restore-loop.js';
 import { restoringNow } from '../../engine/restore.js';
-import { canResume, canResolve } from '../../engine/ops/index.js';
+import { withNames } from './operations.js';
 import { evaluateSoon } from '../../notify/alerts.js';
 import { syncFromHealth, unmanagedBackups } from '../../engine/discovery.js';
 import { manageDatabase } from '../../engine/manage.js';
@@ -22,6 +25,20 @@ import { pendingDropAt } from '../../engine/auto-manage.js';
 import { publish } from '../../bus.js';
 import { dbFolder } from '../../paths.js';
 import { isBackupOnly, isSystemName, skippedTypes, dbLabel, SYSTEM_DATABASE_IDS, ONLY_FULL_MASTER } from '../../engine/backup-rules.js';
+
+/**
+ * Test restores of a database: schedule (null: never set up), last (the newest
+ * finished run, or null), checkdb_offered (not for master), and what it does
+ * right now: running { serverId, serverName, since, runId } or waiting { since, behind }.
+ */
+function testRestoreSummary(db) {
+    return {
+        schedule: testRestoresRepo.getSchedule(db.id) ?? null,
+        last: testRestoresRepo.latestFinished(db.id) ?? null,
+        checkdb_offered: checkdbOffered(db),
+        ...testRestores.statusOf(db.id),
+    };
+}
 
 function mustGet(id) {
     const db = databases.get(id);
@@ -76,6 +93,7 @@ function summary(db) {
         schedules: schedules.list(db.id),
         foreignLogBackups: foreign.unacknowledged(db.id),
         busy: holders(db.id),
+        test_restore: testRestoreSummary(db),
         // own: this database's values (null = the global default); effective: what retention uses.
         retention: {
             own: { full: db.retention_full_days ?? null, diff: db.retention_diff_days ?? null, log: db.retention_log_days ?? null },
@@ -92,7 +110,12 @@ export function databaseRoutes(router) {
         return {
             ...summary(db),
             foreignBackups: foreign.list(db.id),
-            operations: ops.list({ databaseId: db.id, limit: 20 }).map((op) => ({ ...op, database_name: dbLabel(db), resumable: canResume(op), resolvable: canResolve(op) })),
+            operations: ops.list({ databaseId: db.id, limit: 20 }).map((op) => withNames(op)),
+            // Operations that wait for a person (Resume or Mark resolved), however many newer ones there are.
+            stuck_operations: ops
+                .stuck(db.id)
+                .map((op) => withNames(op))
+                .filter((op) => op.resumable || op.resolvable),
         };
     });
 
@@ -164,7 +187,30 @@ export function databaseRoutes(router) {
         return s;
     });
 
+    // Test restores: { enabled, kind, at_time, weekday, every_days, start_date, server_id, checkdb }.
+    router.put('/api/databases/:id/test-restore', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const saved = testRestores.saveSchedule(db.id, ctx.body || {}, { actor: actorOf(ctx) });
+        evaluateSoon(); // switched off: its alert no longer applies
+        return saved;
+    });
+
+    // "Test now": starts as soon as its server is free.
+    router.post('/api/databases/:id/test-restore/run', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const status = testRestores.runNow(db.id, { actor: actorOf(ctx) });
+        ctx.status = 202;
+        return status;
+    });
+
+    router.get('/api/databases/:id/test-restores', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const limit = Math.min(Math.max(1, Number(ctx.query.limit) || 50), 500);
+        return testRestoresRepo.list(db.id, { limit });
+    });
+
     // With each database's newest backups from msdb (any tool took them); backups_checked_at null: not read yet.
+    // backups_not_needed: the person's "Does not need backup" mark, or null.
     router.get('/api/discovered', async (ctx) =>
         databases.discovered({ includeDismissed: ctx.query.include_dismissed === '1' }).map((d) => {
             const b = unmanagedBackups(d.server_id, d.name, d.first_seen_at);
@@ -178,6 +224,28 @@ export function databaseRoutes(router) {
         if (!databases.dismissDiscovered(serverId, ctx.body.name, ctx.body.dismissed !== false)) throw new HttpError(404, 'Not found');
         publish('discovery.changed', { serverId });
         return { ok: true };
+    });
+
+    // "Does not need backup": the Overview stops warning about the backups of a database
+    // Mostly-On does not manage. Why comes from its state now: read-only (backed up before
+    // it was made read-only; lapses once writable) or not (it can be recreated). Managing it
+    // removes the mark, so there is no way to clear it here.
+    router.post('/api/discovered/backups-not-needed', async (ctx) => {
+        const b = ctx.body || {};
+        const serverId = idParam(b.server_id, 'server_id');
+        if (typeof b.name !== 'string') throw new HttpError(400, 'name is required');
+        if (b.note != null && (typeof b.note !== 'string' || b.note.length > 500)) throw new HttpError(400, 'note must be text of at most 500 characters');
+        const d = databases.discovered({ includeDismissed: true }).find((x) => x.server_id === serverId && x.name === b.name);
+        if (!d) throw new HttpError(404, 'Not found among the databases Mostly-On does not manage');
+        const live = health.dbState(serverId, d.name);
+        if (!live) throw new HttpError(409, `${d.server_name} has not answered its latest health check, so Mostly-On cannot tell whether ${d.name} is read-only. Try again once it has.`);
+        const reason = live.isReadOnly ? 'read_only' : 'recreatable';
+        const note = b.note?.trim() || null;
+        databases.setBackupsNotNeeded(serverId, d.name, { reason, note, by: actorOf(ctx) });
+        const why = reason === 'read_only' ? 'read-only, backed up before it was made read-only' : 'it can be recreated';
+        events.add('info', 'discovery', `Database ${d.name} on ${d.server_name} marked as not needing backups (${why})`, { serverId, data: note ? { note } : null, actor: actorOf(ctx) });
+        publish('discovery.changed', { serverId });
+        return { ok: true, reason };
     });
 
     router.post('/api/foreign-backups/:uuid/acknowledge', async (ctx) => {

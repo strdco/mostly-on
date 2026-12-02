@@ -8,6 +8,7 @@ import * as serversRepo from '../store/repos/servers.js';
 import * as backups from '../store/repos/backups.js';
 import * as forks from '../store/repos/forks.js';
 import * as ops from '../store/repos/operations.js';
+import * as testRestores from '../store/repos/test-restores.js';
 import * as events from '../store/repos/events.js';
 import * as settings from '../store/repos/settings.js';
 import * as health from './health.js';
@@ -23,6 +24,8 @@ import { log } from '../log.js';
 
 let timer = null;
 let lastHistoryPurge = 0;
+// Results of test restores older than this go, except each database's newest one.
+const TEST_RESTORE_HISTORY_DAYS = 400;
 
 /** Files referenced by unfinished operations (e.g. a seed restoring a FULL). */
 function filesInUse() {
@@ -152,7 +155,9 @@ export async function runAll({ dryRun = false, actor = null } = {}) {
     }
     if (!dryRun) {
         const purged = ops.purgeRoutine(new Date(Date.now() - 14 * 86400_000).toISOString());
-        if (purged) log.info('Purged routine operation records (backups, scheduled job runs)', { count: purged });
+        if (purged) log.info('Purged routine operation records (backups, scheduled job runs and test restores)', { count: purged });
+        const pruned = testRestores.pruneRuns(new Date(Date.now() - TEST_RESTORE_HISTORY_DAYS * 86400_000).toISOString());
+        if (pruned) log.info('Purged old test restore results', { count: pruned });
         await purgeMsdbHistory();
     }
     return results;

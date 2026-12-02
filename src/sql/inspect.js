@@ -1,5 +1,6 @@
 // Read-only inspection of a SQL Server: instance info, database state, msdb history.
-import { query, T } from './pool.js';
+// Only reads, so a query that loses a deadlock runs again (pool.readQuery).
+import { readQuery as query, T } from './pool.js';
 import * as Q from './tsql.js';
 import * as P from './privileged.js';
 import path from 'node:path';

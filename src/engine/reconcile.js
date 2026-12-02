@@ -78,17 +78,26 @@ export async function reconcileOnStartup() {
                 // Its connection closed with the controller, so SQL Server rolled back what it had not committed.
                 // engine/jobs.js reports it (an event, and the job's alert) when it starts.
                 finish(op, 'interrupted', 'Mostly-On restarted during the run. SQL Server rolled back anything the run had not committed.');
+            } else if (op.type === 'test_restore') {
+                // Not resumed: engine/test-restores.js drops the copy, and the next run starts over.
+                finish(op, 'interrupted', 'Mostly-On restarted during the test restore. Its copy is dropped, and the next run starts over.');
+                events.add('info', 'test_restore', `A restart cut off the test restore of ${databases.label(databases.get(op.database_id))} (operation #${op.id}); the next run starts over`, {
+                    databaseId: op.database_id,
+                    serverId: op.server_id,
+                    operationId: op.id,
+                });
             } else {
                 // Multi-step operations (seed, failover ...) are never resumed
                 // automatically; a user resumes or resolves them from the UI.
-                finish(op, 'interrupted', `Controller restarted during step "${op.current_step}". Check the servers, then resume or mark resolved.`);
+                const step = op.steps.find((s) => s.name === op.current_step)?.label ?? op.current_step;
+                finish(op, 'interrupted', `Mostly-On restarted during "${step}". Check the servers, then resume it or mark it resolved.`);
                 if ((op.type === 'seed' || op.type === 'reseed') && op.params.targetServerId) {
                     const rep = databases.replica(op.database_id, op.params.targetServerId);
                     if (rep?.chain_state === 'seeding') {
-                        databases.updateReplica(op.database_id, op.params.targetServerId, { chain_reason: `Adding this secondary (operation #${op.id}) was interrupted by a Mostly-On restart; resume it from Operations` });
+                        databases.updateReplica(op.database_id, op.params.targetServerId, { chain_reason: `Adding this secondary (operation #${op.id}) was interrupted by a Mostly-On restart; resume it from Activity` });
                     }
                 }
-                events.add('error', op.type, `Operation #${op.id} (${op.type}) was interrupted by a controller restart during step "${op.current_step}"`, {
+                events.add('error', op.type, `Operation #${op.id} was interrupted by a Mostly-On restart during "${step}"`, {
                     databaseId: op.database_id,
                     serverId: op.server_id,
                     operationId: op.id,
@@ -99,19 +108,32 @@ export async function reconcileOnStartup() {
         }
     }
 
+    const unreachable = new Map(); // server id -> { name, databases: [names] }
     for (const db of databases.list()) {
         try {
             ensureRootFork(db);
-            reportDrift(db);
+            reportDrift(db, unreachable);
         } catch (err) {
             events.add('error', 'controller', `Could not check ${databases.label(db)} against the servers: ${err.message}`, { databaseId: db.id });
         }
+    }
+    // One line per server, not one per database on it.
+    for (const [serverId, u] of unreachable) {
+        const what = u.databases.length === 1 ? u.databases[0] : `${u.databases.length} databases`;
+        const which = u.databases.length === 1 ? '' : ` (${someNames(u.databases)})`;
+        events.add('warn', 'controller', `Cannot check ${what} on ${u.name} at startup: the server is unreachable${which}`, { serverId, data: { databases: u.databases } });
     }
     try {
         reportOrphans();
     } catch (err) {
         events.add('warn', 'controller', `Could not scan the backup volume for orphan files: ${err.message}`);
     }
+}
+
+/** "Sales, Big and HR", or "Sales, Big, HR and 4 more". */
+function someNames(names, max = 3) {
+    if (names.length <= max + 1) return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+    return `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
 }
 
 /** Databases managed before forks were tracked get their primary's current fork as root. */
@@ -126,13 +148,15 @@ function ensureRootFork(db) {
 /**
  * Intent (catalog) against state (SQL Server): the primary must be ONLINE,
  * secondaries RESTORING or STANDBY, diverged copies should not be writable.
- * Nothing is changed; differences are reported.
+ * Nothing is changed; differences are reported. Copies on an unreachable
+ * server are collected in unreachable, to be reported once per server.
  */
-function reportDrift(db) {
+function reportDrift(db, unreachable) {
     for (const r of databases.replicas(db.id)) {
         const h = health.getHealth(r.server_id);
         if (!h?.ok) {
-            events.add('warn', 'controller', `Cannot check ${db.name} on ${r.server_name} at startup: the server is unreachable`, { databaseId: db.id, serverId: r.server_id });
+            if (!unreachable.has(r.server_id)) unreachable.set(r.server_id, { name: r.server_name, databases: [] });
+            unreachable.get(r.server_id).databases.push(db.name);
             continue;
         }
         const live = health.dbState(r.server_id, db.name);

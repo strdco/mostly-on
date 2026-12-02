@@ -271,3 +271,65 @@ test('015: operations keep their rows and accept the status stopped; jobs belong
     assert.throws(() => conn.prepare(job).run('NIGHTLY', 1), /UNIQUE/);
     assert.throws(() => conn.prepare(job).run('Other', 99), /FOREIGN KEY/);
 });
+
+test('016: "Does not need backup" marks belong to a server, with a known reason', () => {
+    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
+    const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
+    const s = scratch(upTo(15));
+    let conn = openDb(s.file, { migrationsDir: s.dir });
+    const t = '2026-01-01T00:00:00Z';
+    conn.exec(`
+        INSERT INTO servers (id, name, host, username, password_enc, sql_backup_root, created_at, updated_at) VALUES (1, 'a', 'a', 'u', 'x', '/b', '${t}', '${t}');
+        INSERT INTO discovered_databases (server_id, name, recovery_model, state, has_log_chain, first_seen_at, last_seen_at) VALUES (1, 'Stage', 'SIMPLE', 'ONLINE', 0, '${t}', '${t}');
+    `);
+    const before = conn.prepare('SELECT * FROM discovered_databases').all();
+    closeDb();
+
+    write(s.dir, upTo(16));
+    conn = openDb(s.file, { migrationsDir: s.dir });
+    assert.deepEqual(conn.prepare('SELECT * FROM discovered_databases').all(), before);
+    const mark = `INSERT INTO backups_not_needed (server_id, name, reason, created_at) VALUES (?, ?, ?, '${t}')`;
+    conn.prepare(mark).run(1, 'Stage', 'recreatable');
+    conn.prepare(mark).run(1, 'Archive', 'read_only');
+    assert.throws(() => conn.prepare(mark).run(1, 'Stage', 'read_only'), /UNIQUE|PRIMARY KEY/);
+    assert.throws(() => conn.prepare(mark).run(1, 'Other', 'whatever'), /CHECK/);
+    assert.throws(() => conn.prepare(mark).run(99, 'Other', 'recreatable'), /FOREIGN KEY/);
+    conn.prepare('DELETE FROM servers WHERE id=1').run();
+    assert.equal(conn.prepare('SELECT COUNT(*) FROM backups_not_needed').pluck().get(), 0, 'deleted with its server');
+});
+
+test('017: test restores belong to a database, run on a known server, and go with the database', () => {
+    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
+    const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
+    const s = scratch(upTo(16));
+    let conn = openDb(s.file, { migrationsDir: s.dir });
+    const t = '2026-01-01T00:00:00Z';
+    conn.exec(`
+        INSERT INTO servers (id, name, host, username, password_enc, sql_backup_root, created_at, updated_at) VALUES (1, 'a', 'a', 'u', 'x', '/b', '${t}', '${t}');
+        INSERT INTO databases (id, name, status, created_at, updated_at) VALUES (1, 'Sales', 'managed', '${t}', '${t}');
+    `);
+    closeDb();
+
+    write(s.dir, upTo(17));
+    conn = openDb(s.file, { migrationsDir: s.dir });
+    const schedule = `INSERT INTO test_restore_schedules (database_id, enabled, kind, at_time, every_days, start_date, server_id, updated_at) VALUES (?, 1, ?, '02:00', 3, '2026-12-02', ?, '${t}')`;
+    conn.prepare(schedule).run(1, 'days', 1);
+    assert.throws(() => conn.prepare(schedule).run(1, 'days', 1), /UNIQUE|PRIMARY KEY/);
+    assert.throws(() => conn.prepare(schedule).run(99, 'days', 1), /FOREIGN KEY/);
+    conn.prepare('DELETE FROM test_restore_schedules').run();
+    assert.throws(() => conn.prepare(schedule).run(1, 'interval', 1), /CHECK/);
+    assert.throws(() => conn.prepare(schedule).run(1, 'days', 99), /FOREIGN KEY/);
+    conn.prepare(schedule).run(1, 'weekly', 1);
+
+    const run = `INSERT INTO test_restores (database_id, server_id, trigger, copy_name, status, started_at, checkdb) VALUES (1, ?, 'schedule', 'Sales_restore_test', ?, '${t}', ?)`;
+    conn.prepare(run).run(1, 'succeeded', 'errors');
+    assert.throws(() => conn.prepare(run).run(1, 'succeeded', 'maybe'), /CHECK/);
+    assert.throws(() => conn.prepare(run).run(1, 'queued', null), /CHECK/);
+    assert.throws(() => conn.prepare(run).run(99, 'running', null), /FOREIGN KEY/);
+    assert.throws(() => conn.prepare('DELETE FROM servers WHERE id=1').run(), /FOREIGN KEY/, 'a server with test restores is kept (removed, not deleted)');
+    conn.prepare('DELETE FROM databases WHERE id=1').run();
+    assert.equal(conn.prepare('SELECT COUNT(*) FROM test_restores').pluck().get(), 0, 'deleted with its database');
+    assert.equal(conn.prepare('SELECT COUNT(*) FROM test_restore_schedules').pluck().get(), 0, 'deleted with its database');
+});

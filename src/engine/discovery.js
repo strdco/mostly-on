@@ -6,6 +6,7 @@ import * as serversRepo from '../store/repos/servers.js';
 import * as backups from '../store/repos/backups.js';
 import * as foreign from '../store/repos/foreign.js';
 import * as ops from '../store/repos/operations.js';
+import * as testRestores from '../store/repos/test-restores.js';
 import * as events from '../store/repos/events.js';
 import * as inspect from '../sql/inspect.js';
 import * as health from './health.js';
@@ -33,7 +34,9 @@ export function syncFromHealth(serverId) {
     const h = health.getHealth(serverId);
     if (!h?.ok) return;
     const managed = databases.namesManagedOn(serverId);
-    const candidates = h.databases.filter((d) => d.state === 'ONLINE' && !managed.has(d.name));
+    // A test restore's copy comes and goes: never "not managed", never managed automatically.
+    const testCopies = testRestores.activeCopies(serverId);
+    const candidates = h.databases.filter((d) => d.state === 'ONLINE' && !managed.has(d.name) && !testCopies.has(d.name));
     const added = databases.syncDiscovered(serverId, candidates);
     const server = serversRepo.get(serverId);
     for (const d of added) {

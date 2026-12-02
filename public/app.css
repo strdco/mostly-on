@@ -162,6 +162,24 @@ h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
 .topbar.is-wide .site-nav { justify-content: flex-start; }
 .topbar.is-wide .site-menu { display: flex; gap: 0.25rem; }
 .topbar.is-wide .site-menu a { padding: 0.35rem 0.6rem; }
+/* The count of active alerts on the Activity link, and on the Menu button while
+   the links are folded away. A number with a border, not colour alone; red when
+   any alert is an error, amber otherwise (app.js sets data-severity). */
+.nav-count {
+    display: inline-block;
+    margin-inline-start: 0.35rem;
+    min-inline-size: 1.5em;
+    padding: 0 0.4em;
+    border: 1px solid var(--warn);
+    border-radius: 999px;
+    background: var(--warn-bg);
+    color: var(--warn);
+    font-size: 0.75rem;
+    font-weight: 700;
+    line-height: 1.35;
+    text-align: center;
+}
+.nav-count[data-severity="err"] { border-color: var(--err); background: var(--err-bg); color: var(--err); }
 /* Live-update connection: a dot plus a word, so the state never rests on colour
    alone. Quiet while online; a tinted pill while reconnecting or offline. */
 .live {
@@ -373,7 +391,8 @@ fieldset.plain { display: grid; gap: 0.75rem; margin: 0; padding: 0; border: 0; 
 fieldset.choices legend { font-weight: 600; font-size: 0.9rem; padding-inline: 0.25rem; }
 .status-text { min-block-size: 1.25rem; font-size: 0.9rem; }
 .small { font-size: 0.8rem; }
-input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="datetime-local"], select, textarea {
+.pre-line { white-space: pre-line; } /* text that keeps its own line breaks (CHECKDB messages) */
+input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="date"], input[type="datetime-local"], select, textarea {
     font: inherit;
     padding: 0.45rem 0.6rem;
     border-radius: var(--radius);
@@ -407,6 +426,9 @@ textarea.code {
     padding: var(--gap);
     margin-block-end: var(--gap);
 }
+/* The box's padding is the space at its edges; a paragraph's margin would add to it. */
+.panel > :first-child { margin-block-start: 0; }
+.panel > :last-child { margin-block-end: 0; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
@@ -460,7 +482,19 @@ button.badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
     border-radius: var(--radius);
 }
 table.data { border-collapse: separate; border-spacing: 0; inline-size: 100%; }
-table.data caption { text-align: start; padding: 0.6rem 0.75rem; font-weight: 600; }
+/* Every table sits under a heading (or a "Show" box) that already says what it holds, so its
+   caption is not drawn. It stays in the markup: it names the table, and the scrollable region
+   around it, for screen readers. */
+table.data caption {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    padding: 0;
+    white-space: nowrap;
+}
 table.data th, table.data td {
     padding: 0.5rem 0.75rem;
     text-align: start;
@@ -495,7 +529,6 @@ table.data td .actions { gap: 0.35rem; margin-block: 0; }
     table.data tr.group-head > th { padding-block: 0.45rem; }
     table.data th, table.data td { border: none; padding: 0.2rem 0.75rem; }
     table.data td.num { text-align: start; }
-    table.data caption { display: block; }
     table.data td[data-empty] { display: none; } /* no "Actions:" with nothing after it */
     table.data td[data-label]::before {
         content: attr(data-label) ": ";
@@ -621,7 +654,68 @@ dialog h2 { margin-block-start: 0; }
 
 /* --- operation steps ----------------------------------------------------------- */
 ol.steps { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 0.3rem; }
+/* File paths in step details break anywhere, rather than widening a card past a phone's screen. */
+ol.steps .mono { overflow-wrap: anywhere; }
 details summary { cursor: pointer; }
+
+/* --- Activity (activity.js) ------------------------------------------------------ */
+/* A line of its own inside a cell; a span, so it may sit inside a show/hide toggle (a button). */
+span.line { display: block; }
+/* "Show: Important / Everything / What people did": a box of its own above the
+   timeline, so the choice is hard to miss. The options are native radio buttons
+   (arrow keys move between them), drawn as segments: the label is what shows. */
+fieldset.show-choice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin: 0 0 0.75rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    min-inline-size: 0;
+}
+fieldset.show-choice > legend { float: left; padding: 0; font-weight: 600; } /* floated: inside the box, not on its border */
+fieldset.show-choice .show-hint { flex-basis: 100%; margin: 0; }
+.segments { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.segments input { /* hidden, but still the control: focus, keys and screen readers */
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    white-space: nowrap;
+}
+.segments label {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2rem;
+    padding: 0.2rem 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text);
+    font-weight: 600;
+    cursor: pointer;
+}
+.segments label:hover { border-color: var(--accent); }
+/* The chosen one: filled, and a check mark, so it does not rest on colour alone. */
+.segments input:checked + label { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.segments input:checked + label::before { content: "✓"; content: "✓" / ""; margin-inline-end: 0.35rem; }
+.segments input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (pointer: coarse) { .segments label { min-block-size: 44px; } }
+@media (forced-colors: active) { .segments input:checked + label { border-width: 2px; border-color: Highlight; } }
+/* "Mostly-On" or a user name: on one line, so a row does not double in height for it. */
+table.data .col-who { white-space: nowrap; }
+/* An operation opened in the timeline: its steps, the operations inside it, its own events, Resume. */
+.op-detail { display: grid; gap: 0.75rem; }
+ul.op-events,
+ul.op-children { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 0.3rem; overflow-wrap: anywhere; }
+ul.op-events time { color: var(--muted); font-variant-numeric: tabular-nums; }
+ul.op-children ol.steps,
+ul.op-children ul.op-events { margin-block-start: 0.3rem; }
 
 /* timeTag(): if a date and time must wrap, between the two, never inside either. */
 time.datetime > span { white-space: nowrap; }
@@ -666,13 +760,19 @@ ol.steps-list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 0.
     box-shadow: 0 4px 14px rgb(0 0 0 / 0.2);
 }
 
-/* Popup menu (dom.js menuButton()): an auto popover placed by script. */
+/* Popup menu (dom.js menuButton()): an auto popover placed by script. It sits in
+   the DOM where its button is, so it would inherit that place's text (bold in a
+   row header): reset it. */
 .menu {
     position: fixed;
     inset: auto;
     margin: 0;
     min-inline-size: 12rem;
     padding: 0.25rem;
+    font-size: 0.9rem;
+    font-weight: 400;
+    line-height: 1.4;
+    text-align: start;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
@@ -686,7 +786,7 @@ ol.steps-list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 0.
     align-items: flex-start;
     gap: 0.1rem;
     inline-size: 100%;
-    min-block-size: 2.5rem;
+    min-block-size: 2rem; /* 32px: above the 24px target size WCAG 2.5.8 asks for */
     border: 0;
     background: none;
     text-align: start;
@@ -696,6 +796,20 @@ ol.steps-list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 0.
 .menu button[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
 .menu-hint { font-size: 0.8rem; color: var(--muted); }
 button[aria-haspopup="menu"][aria-expanded="true"] { background: var(--surface-2); }
+/* The ⋯ menu of a row (Overview: "Does not need backup"), next to the name (a th).
+   As tall as the manage switch beside it (1.5rem), so the row keeps its height; 24px
+   is also the target size WCAG 2.5.8 asks for. Its border shows only when it is
+   pointed at, focused or open (forced-colors mode draws it anyway). */
+.db-name button.row-menu {
+    padding: 0 0.4rem;
+    min-block-size: 1.5rem;
+    min-inline-size: 1.5rem;
+    font-size: 0.85rem;
+    line-height: 1;
+    border-color: transparent;
+    background: none;
+}
+.db-name button.row-menu:is(:hover, :focus-visible, [aria-expanded="true"]) { border-color: var(--border); background: var(--surface-2); }
 
 /* Range slider (restore dialog): native control, themed. */
 input.range { inline-size: 100%; margin: 0; accent-color: var(--accent); cursor: pointer; }

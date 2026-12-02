@@ -1,9 +1,9 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, formatBytes, formatTime, timeTag, tooltip, menuButton } from '../dom.js';
 import { get, post, put } from '../api.js';
-import { stateTipBadge, stateText, chainBadge, lagTipBadge, formatDuration, busyText, busyNow, backupOnlyTag, typeNotApplicable, lastBackupBadge } from './overview.js';
+import { stateTipBadge, stateText, chainBadge, lagTipBadge, formatDuration, restoreTime, busyText, busyNow, backupOnlyTag, typeNotApplicable, lastBackupBadge, lastTestCell } from './overview.js';
 import { operationsTable } from './operations.js';
-import { eventsTable } from './events.js';
-import { scheduleDialog, describeSchedule } from './schedule.js';
+import { historyPanel } from './activity.js';
+import { scheduleDialog, describeSchedule, scheduleFields, WEEKDAYS } from './schedule.js';
 import { retentionProblem } from './retention.js';
 import { lagLimits, delayText, restoresPaused } from './lag.js';
 
@@ -29,6 +29,137 @@ async function useDefaultSchedule(db, s) {
 }
 
 const uid = () => Math.random().toString(36).slice(2, 9);
+
+// --- test restores -------------------------------------------------------------------
+
+const TEST_OFF_HELP =
+    'Test restores are off. Turned on, Mostly-On restores the newest backups as a temporary copy on another server every so often, ' +
+    'to prove that they can be restored and to time it, and drops the copy again.';
+
+/**
+ * Servers that test restores of `db` may run on: every enabled server but its primary.
+ * why: the reason one cannot (an older SQL Server version than the primary), or null.
+ */
+function testServerChoices(db, servers) {
+    const primaryId = db.primary?.server_id;
+    const primary = servers.find((s) => s.id === primaryId)?.health?.info;
+    return servers
+        .filter((s) => s.enabled && s.id !== primaryId)
+        .map((s) => {
+            const info = s.health?.info;
+            const tooOld = primary?.majorVersion && info?.majorVersion && info.majorVersion < primary.majorVersion;
+            return { server: s, why: tooOld ? `${info.versionName} cannot restore backups from ${primary.versionName}` : null };
+        });
+}
+
+/** The test restore settings of a database (the TEST row's Edit). testDefault: the TEST default schedule in Settings. */
+function editTestRestore(db, servers, testDefault) {
+    const t = db.test_restore;
+    const s = t.schedule ?? { follows_default: true, checkdb: true };
+    const choices = testServerChoices(db, servers);
+    const usable = choices.filter((c) => !c.why);
+    // A secondary already has the room and the version for a copy; else the first server that can.
+    const preferred = s.server_id ?? (usable.find((c) => db.replicas.some((r) => r.server_id === c.server.id && r.role === 'secondary')) ?? usable[0])?.server.id;
+    const enabled = field('Test restores', h('input.switch', { type: 'checkbox', switch: true, role: 'switch', name: 'enabled', checked: !!s.enabled }));
+    const server = h(
+        'select',
+        { name: 'server_id' },
+        choices.map((c) => h('option', { value: c.server.id, selected: c.server.id === preferred, disabled: !!c.why }, c.why ? `${c.server.name} (${c.why})` : c.server.name)),
+    );
+    // The default (Settings), or a schedule of its own, whose fields only show when chosen.
+    const which = h(
+        'select',
+        { name: 'which_schedule' },
+        h('option', { value: 'default', selected: s.follows_default }, `The default (${describeSchedule(testDefault)})`),
+        h('option', { value: 'own', selected: !s.follows_default }, 'Its own'),
+    );
+    const own = scheduleFields({ schedule: s.follows_default ? testDefault : s, kinds: ['daily', 'weekly', 'days'], withEnabled: false });
+    const ownBox = h('fieldset.plain', own.fields);
+    const sync = () => (ownBox.hidden = which.value !== 'own');
+    which.addEventListener('change', sync);
+    sync();
+    const checkdb = t.checkdb_offered
+        ? field(
+              'Check the copy for corruption (DBCC CHECKDB)',
+              h('input', { type: 'checkbox', name: 'checkdb', checked: s.checkdb !== false }),
+              `Runs on the copy, so it does not slow down ${db.primary?.server_name ?? 'the primary'}. It often takes as long as the restore, and it finds damage that backup checksums cannot.`,
+          )
+        : h('p.small.muted', 'CHECKDB is not offered for master.');
+    return formDialog({
+        title: `Test restores of ${db.label ?? db.name}`,
+        fields: [
+            h('p.small.muted', 'Restores the newest backups as a temporary copy on another server, then drops it.'),
+            enabled,
+            field('Restore on', server),
+            field('Schedule', which),
+            ownBox,
+            checkdb,
+        ],
+        onSubmit: (v) =>
+            put(`/api/databases/${db.id}/test-restore`, {
+                enabled: !!v.enabled,
+                server_id: Number(v.server_id),
+                checkdb: !!v.checkdb,
+                ...(v.which_schedule === 'own' ? { follows_default: false, ...own.read(v) } : { follows_default: true }),
+            }),
+    });
+}
+
+async function testNow(db) {
+    try {
+        const r = await post(`/api/databases/${db.id}/test-restore/run`, {});
+        toast(r.waiting ? `The test restore of ${db.name} waits for the one running on its server` : `Test restore of ${db.name} started`, 'ok');
+    } catch (err) {
+        toast(err.message, 'err');
+    }
+}
+
+/** The TEST row's Schedule cell. */
+/** "every 28 days", "Sundays", "daily": the time and start date are in the Next run column. */
+function shortTestSchedule(s) {
+    if (s.kind === 'daily') return 'daily';
+    if (s.kind === 'weekly') return `${WEEKDAYS[s.weekday]}s`;
+    return `every ${s.every_days} days`;
+}
+
+function testScheduleCell(db, choices) {
+    const s = db.test_restore.schedule;
+    if (!choices.length) return h('span.muted', 'Test restores need a second SQL Server: they never run on the primary.');
+    if (!s?.enabled) return tipBadge('off', '', TEST_OFF_HELP);
+    return [
+        `${shortTestSchedule(s)} on ${s.server_name}`,
+        s.checkdb ? [' ', tipBadge('CHECKDB', '', 'Each test restore is checked for corruption with DBCC CHECKDB.')] : null,
+        ' ',
+        s.follows_default
+            ? tipBadge('default', '', 'Follows the default TEST schedule in Settings, and changes with it.')
+            : tipBadge('custom', '', `${db.name} has its own test restore schedule: changing the default in Settings does not change it.`),
+    ];
+}
+
+const TEST_STATUS = {
+    succeeded: (r) => (r.checkdb === 'failed' ? ['ok, CHECKDB did not finish', 'warn'] : ['ok', 'ok']),
+    failed: (r) => (r.checkdb === 'errors' ? [`CHECKDB: ${r.checkdb_errors} error${r.checkdb_errors === 1 ? '' : 's'}`, 'err'] : ['failed', 'err']),
+    interrupted: () => ['interrupted', 'warn'],
+    running: () => ['running', ''],
+};
+
+const testStatusBadge = (r) => badge(...(TEST_STATUS[r.status]?.(r) ?? [r.status, '']));
+
+/** The TEST row's Last run cell: running, waiting for its server, or how the newest run ended. */
+function testLastRun(db) {
+    const t = db.test_restore;
+    if (t.running) return [badge('running'), ` on ${t.running.serverName}, since `, timeTag(t.running.since)];
+    if (t.waiting) {
+        return tipBadge(
+            'waiting',
+            '',
+            `Waits for the test restore of ${t.waiting.behind ?? 'another database'} on ${t.schedule?.server_name ?? 'its server'} to finish: one test restore runs at a time on each server, so their times can be compared.`,
+        );
+    }
+    const r = t.last;
+    if (!r) return '–';
+    return [timeTag(r.finished_at), ' ', testStatusBadge(r), r.status === 'failed' && r.checkdb !== 'errors' && r.error ? h('div.small.error-text', r.error) : null];
+}
 
 function radio(name, value, label, checked = false) {
     const input = h('input', { type: 'radio', name, value, id: `r-${uid()}`, checked });
@@ -746,11 +877,7 @@ function retentionForm(db, settings, reload) {
         for (const i of Object.values(inputs)) i.value = '';
         submit({ full_days: null, diff_days: null, log_days: null });
     });
-    return [
-        h('h2', 'Backup retention'),
-        h('p.muted', `Leave fields empty to use the defaults.`),
-        form,
-    ];
+    return [h('h2', 'Backup retention'), h('section.panel', h('p.muted', 'Leave fields empty to use the defaults.'), form)];
 }
 
 const OUTCOME_KIND = { success: 'ok', already_applied: 'ok', running: '', failed: 'err', interrupted: 'warn' };
@@ -783,6 +910,8 @@ export function databaseView(id) {
     let root;
     let timer;
     let moreOpen = false; // "Show more…" stays as the user left it across live re-renders
+    // Made once: it keeps its "Show" choice and the pages it loaded across re-renders, and follows live updates itself.
+    const history = historyPanel({ view: { databaseId: id }, pageSize: 20 });
 
     async function backupNow(type) {
         try {
@@ -866,18 +995,20 @@ export function databaseView(id) {
     }
 
     async function load() {
-        const [db, files, evts, restoreRows, settings] = await Promise.all([
+        const [db, files, restoreRows, settings, servers, testRuns] = await Promise.all([
             get(`/api/databases/${id}`),
             get(`/api/databases/${id}/backups?limit=100`),
-            get(`/api/events?database_id=${id}&limit=50`),
             get(`/api/databases/${id}/restores?limit=50`),
             get('/api/settings'),
+            get('/api/servers'),
+            get(`/api/databases/${id}/test-restores?limit=50`),
         ]);
+        const testChoices = testServerChoices(db, servers);
         const threshold = settings['alerts.lag_threshold_minutes'];
         const stopped = db.replicas.filter((r) => r.role !== 'diverged' && (['broken', 'needs_reseed'].includes(r.chain_state) || (r.chain_state === 'seeding' && r.chain_reason)));
         const diverged = db.replicas.filter((r) => r.role === 'diverged');
         const unacked = db.foreignBackups.filter((f) => !f.acknowledged_at);
-        const stuckOps = db.operations.filter((o) => o.resumable || o.resolvable);
+        const stuckOps = db.stuck_operations;
         // Native append() would render null as the text "null"; h() skips it.
         clear(root).append(
             ...[
@@ -1011,15 +1142,15 @@ export function databaseView(id) {
                 ],
             }),
             h('h2', 'Schedules'),
-            h('p.muted', 'Schedules follow the ', h('a', { href: '#/settings' }, 'default schedules in Settings'), ', unless you edit them here.'),
+            h('p.muted', 'Backup schedules follow the ', h('a', { href: '#/settings' }, 'default schedules in Settings'), ', unless you edit them here. Test restores are off unless you turn them on.'),
             dataTable({
                 caption: 'Backup schedules',
-                rows: db.schedules,
+                rows: [...db.schedules, { backup_type: 'TEST', test: true }],
                 columns: [
                     { label: 'Type', header: true, cell: (s) => s.backup_type },
                     {
                         label: 'Schedule',
-                        cell: (s) => [
+                        cell: (s) => s.test ? testScheduleCell(db, testChoices) : [
                             describeSchedule(s),
                             s.enabled && db.skipped?.[s.backup_type] ? [' ', tipBadge('only in FULL recovery', '', db.skipped[s.backup_type])] : null,
                             ' ',
@@ -1028,19 +1159,40 @@ export function databaseView(id) {
                                 : tipBadge('custom', '', `${db.name} has its own ${s.backup_type} schedule: changing the default in Settings does not change it. Use default to follow the default again.`),
                         ],
                     },
-                    { label: 'Last backup', cell: (s) => lastBackupBadge(db, s.backup_type) },
+                    { label: 'Latest', cell: (s) => (s.test ? lastTestCell(db) : lastBackupBadge(db, s.backup_type)) },
                     {
                         label: 'Last run',
                         cell: (s) =>
-                            s.last_status
-                                ? [timeTag(s.last_run_at), ' ', badge(s.last_status, s.last_status.startsWith('ok') ? 'ok' : s.last_status.startsWith('skipped') ? '' : 'err')]
-                                : '–',
+                            s.test
+                                ? testLastRun(db)
+                                : s.last_status
+                                  ? [timeTag(s.last_run_at), ' ', badge(s.last_status, s.last_status.startsWith('ok') ? 'ok' : s.last_status.startsWith('skipped') ? '' : 'err')]
+                                  : '–',
                     },
-                    { label: 'Next run', cell: (s) => timeTag(s.next_run_at) },
+                    { label: 'Next run', cell: (s) => (s.test ? (db.test_restore.schedule?.enabled ? timeTag(db.test_restore.schedule.next_run_at) : '–') : timeTag(s.next_run_at)) },
                     {
                         label: 'Actions',
                         cell: (s) =>
-                            h(
+                            s.test
+                                ? testChoices.length
+                                    ? h(
+                                          'div.inline-row',
+                                          h(
+                                              'button',
+                                              {
+                                                  type: 'button',
+                                                  onclick: async () => {
+                                                      if (await editTestRestore(db, servers, settings['schedule.default_test'])) load();
+                                                  },
+                                              },
+                                              'Edit',
+                                          ),
+                                          db.test_restore.schedule?.server_id
+                                              ? h('button', { type: 'button', disabled: !!(db.test_restore.running || db.test_restore.waiting), onclick: () => testNow(db) }, 'Test now')
+                                              : null,
+                                      )
+                                    : null
+                                : h(
                                 'div.inline-row',
                                 h(
                                     'button',
@@ -1082,7 +1234,11 @@ export function databaseView(id) {
                         e.target.querySelector('.more-label').textContent = moreOpen ? 'Show less' : 'Show more…';
                     },
                 },
-                h('summary', h('span.more-label', moreOpen ? 'Show less' : 'Show more…'), h('span.small.muted', db.backup_only ? ' Backup history, operations, events' : ' Backup and restore history, operations, events')),
+                h(
+                    'summary',
+                    h('span.more-label', moreOpen ? 'Show less' : 'Show more…'),
+                    h('span.small.muted', db.backup_only ? ' Backup and test restore history, activity' : ' Backup, restore and test restore history, activity'),
+                ),
                 h('h2', 'Backup history'),
                 dataTable({
                     caption: '100 most recent backup files',
@@ -1116,10 +1272,38 @@ export function databaseView(id) {
                         { label: 'Operation', cell: (x) => (x.operation_id ? `#${x.operation_id}` : 'restore loop') },
                     ],
                 }),
-                h('h2', 'Operations'),
-                operationsTable(db.operations, 'Recent operations (excluding routine scheduled backups and job runs)', 10),
-                h('h2', 'Events'),
-                eventsTable(evts, 'Recent events', 10),
+                h('h2', 'Test restore history'),
+                dataTable({
+                    caption: '50 most recent test restores',
+                    rows: testRuns,
+                    limit: 10,
+                    empty: 'No test restores yet.',
+                    columns: [
+                        { label: 'Started', header: true, cell: (x) => timeTag(x.started_at) },
+                        { label: 'Server', cell: (x) => x.server_name },
+                        {
+                            label: 'Backups',
+                            cell: (x) =>
+                                x.full_file_id
+                                    ? [`FULL${x.diff_file_id ? ' + DIFF' : ''}${x.log_count ? ` + ${x.log_count} log` : ''}`, x.restored_to ? [', up to ', timeTag(x.restored_to)] : null]
+                                    : '–',
+                        },
+                        { label: 'Restore took', num: true, cell: (x) => restoreTime(x.restore_seconds) },
+                        {
+                            label: 'CHECKDB',
+                            cell: (x) => {
+                                if (!x.checkdb) return '–';
+                                const took = x.checkdb_seconds != null ? ` (${restoreTime(x.checkdb_seconds)})` : '';
+                                const [text, kind] = { ok: ['no errors', 'ok'], errors: [`${x.checkdb_errors} error${x.checkdb_errors === 1 ? '' : 's'}`, 'err'], failed: ['did not finish', 'warn'], stopped: ['did not run', ''] }[x.checkdb];
+                                return [badge(text, kind), took, x.checkdb_summary && x.checkdb !== 'ok' ? h('div.small.pre-line', x.checkdb_summary) : null];
+                            },
+                        },
+                        { label: 'Outcome', cell: (x) => [testStatusBadge(x), x.status !== 'succeeded' && x.checkdb !== 'errors' && x.error ? h('div.small.error-text', x.error) : null] },
+                        { label: 'Operation', cell: (x) => (x.operation_id ? `#${x.operation_id}` : '–') },
+                    ],
+                }),
+                h('h2', 'Activity'),
+                history.el,
             ),
             ].filter((x) => x !== null),
         );
@@ -1129,9 +1313,10 @@ export function databaseView(id) {
         async render(el) {
             root = h('div');
             el.append(root);
-            await load();
+            await Promise.all([load(), history.load()]);
         },
         onEvent(evt) {
+            history.onEvent(evt);
             const p = evt.payload || {};
             const relevant =
                 (['database.changed', 'replica.changed', 'restore.finished', 'backup.started', 'backup.finished', 'backup.failed', 'foreign.detected'].includes(evt.type) && p.databaseId === id) ||

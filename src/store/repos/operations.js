@@ -10,6 +10,9 @@ function shape(r) {
     return { ...r, params: JSON.parse(r.params), steps: JSON.parse(r.steps), ctx: JSON.parse(r.ctx) };
 }
 
+/** The columns of an operation row and its JSON parsing, for queries that join operations (repos/activity.js). */
+export { COLS as OPERATION_COLUMNS, shape as shapeOperation };
+
 /** createdBy: the user who started it (NULL = Mostly-On itself); a child operation inherits its parent's. */
 export function create({ type, databaseId = null, serverId = null, parentId = null, params = {}, steps = [], ctx = {}, status = 'running', createdBy = null }) {
     const now = nowIso();
@@ -87,11 +90,32 @@ export function list(f = {}) {
         args.push(f.beforeId);
     }
     if (!f.includeRoutine) {
-        where.push("NOT (type IN ('backup', 'job') AND status='succeeded' AND json_extract(params, '$.trigger')='schedule')");
+        where.push("NOT (type IN ('backup', 'job', 'test_restore') AND status='succeeded' AND json_extract(params, '$.trigger')='schedule')");
     }
     return getDb()
         .prepare(`SELECT ${COLS} FROM operations ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`)
         .all(...args, Math.min(Math.max(1, f.limit | 0 || 100), 1000))
+        .map(shape);
+}
+
+/** The child operations of the given operations, oldest first. */
+export function childrenOf(ids) {
+    if (!ids.length) return [];
+    return getDb()
+        .prepare(`SELECT ${COLS} FROM operations WHERE parent_id IN (${ids.map(() => '?').join(', ')}) ORDER BY id`)
+        .all(...ids)
+        .map(shape);
+}
+
+/**
+ * Failed or interrupted operations of a database that wait for a person to
+ * resume them or mark them resolved, newest first. Not backups, job runs or
+ * test restores (a failed run is history: the next run is what counts).
+ */
+export function stuck(databaseId) {
+    return getDb()
+        .prepare(`SELECT ${COLS} FROM operations WHERE database_id=? AND status IN ('failed', 'interrupted') AND type NOT IN ('backup', 'job', 'test_restore') ORDER BY id DESC`)
+        .all(databaseId)
         .map(shape);
 }
 
@@ -122,18 +146,20 @@ export function failedBackups() {
 
 /**
  * Top-level operations (seeds, failovers ...) that failed or were interrupted and are not resolved.
- * Not backups (they have their own alerts) and not job runs (a job alerts per failed run if asked to).
+ * Not backups (they have their own alerts), not job runs (a job alerts per failed run if asked to),
+ * and not test restores (their database's test restore alert covers them, and the next run starts over).
  */
 export function needingAttention() {
     return getDb()
-        .prepare(`SELECT ${COLS} FROM operations WHERE type NOT IN ('backup', 'job') AND parent_id IS NULL AND status IN ('failed', 'interrupted') ORDER BY id`)
+        .prepare(`SELECT ${COLS} FROM operations WHERE type NOT IN ('backup', 'job', 'test_restore') AND parent_id IS NULL AND status IN ('failed', 'interrupted') ORDER BY id`)
         .all()
         .map(shape);
 }
 
 /**
- * Deletes routine operations older than the cutoff: successful backups, and
- * successful scheduled job runs (but not a job's last run).
+ * Deletes routine operations older than the cutoff: successful backups,
+ * successful scheduled job runs (but not a job's last run), and successful
+ * scheduled test restores (their results stay in test_restores).
  */
 export function purgeRoutine(beforeIso) {
     const backups = getDb()
@@ -148,5 +174,8 @@ export function purgeRoutine(beforeIso) {
                AND id NOT IN (SELECT last_operation_id FROM jobs WHERE last_operation_id IS NOT NULL)`,
         )
         .run(beforeIso).changes;
-    return backups + jobRuns;
+    const testRuns = getDb()
+        .prepare(`DELETE FROM operations WHERE type='test_restore' AND status='succeeded' AND json_extract(params, '$.trigger')='schedule' AND finished_at<?`)
+        .run(beforeIso).changes;
+    return backups + jobRuns + testRuns;
 }

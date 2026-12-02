@@ -18,7 +18,7 @@ const CARDS = [
         title: 'Notifications and alerts',
         top: 'channels', // the Pushover status and test button go first
         saved: 'Alert settings',
-        intro: ['Sent once when a problem starts, as reminders while it lasts, and once when it is resolved. ', h('a', { href: '#/alerts' }, 'See current alerts'), '.'],
+        intro: ['Sent once when a problem starts, as reminders while it lasts, and once when it is resolved. ', h('a', { href: '#/activity' }, 'See current alerts in Activity'), '.'],
         fields: [
             { key: 'alerts.lag_threshold_minutes', label: 'Alert when a secondary is late by', unit: 'minutes', min: 1, hint: 'On top of each database’s log backup interval: with logs every 15 minutes and 10 here, it alerts after 25 minutes. Amber at half of it.' },
             { key: 'alerts.reminder_hours', label: 'Remind every', unit: 'hours', min: 0, step: 'any', hint: '0 = no reminders.' },
@@ -92,7 +92,9 @@ const DEFAULT_SCHEDULES = [
     ['FULL', 'schedule.default_full'],
     ['DIFF', 'schedule.default_diff'],
     ['LOG', 'schedule.default_log'],
+    ['TEST', 'schedule.default_test'], // test restores: daily, weekly or every N days
 ];
+const TEST_KINDS = ['daily', 'weekly', 'days'];
 
 let seq = 0;
 const uid = (key) => `set-${key.replace(/\W/g, '-')}-${++seq}`;
@@ -224,7 +226,8 @@ export function settingsView() {
                                     const updated = await scheduleDialog({
                                         title: `Default ${type} schedule`,
                                         schedule: values[key],
-                                        withEnabled: type === 'DIFF', // FULL and LOG backups are never optional
+                                        kinds: type === 'TEST' ? TEST_KINDS : undefined,
+                                        withEnabled: type === 'DIFF', // FULL and LOG backups are never optional; test restores are switched on per database
                                         note: n ? `Saving changes the ${type} schedule of the ${n === 1 ? 'database' : `${n} databases`} that follow this default, right away.` : null,
                                         onSubmit: (v) => put('/api/settings', { [key]: v }),
                                     });
@@ -270,7 +273,8 @@ export function settingsView() {
                         h(
                             'p.muted.small',
                             'Every database follows these, unless it has its own schedule (set on the database’s page). Times are the controller’s local time. ' +
-                                'DIFF backups are optional: they make restoring and reinitializing a secondary faster, at the cost of more backup files.',
+                                'DIFF backups are optional: they make restoring and reinitializing a secondary faster, at the cost of more backup files. ' +
+                                'Test restores are off until you turn them on for a database, on its page.',
                         ),
                         schedulesBox,
                     ),

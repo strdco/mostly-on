@@ -67,7 +67,8 @@ const colClass = (c) => (c.className ? `.${c.className.trim().split(/\s+/).join(
 const isEmpty = (v) => v === null || v === undefined || v === '' || v === false || (Array.isArray(v) && v.every(isEmpty));
 
 /**
- * A table that stacks into cards in narrow containers.
+ * A table that stacks into cards in narrow containers. Its caption names it for screen
+ * readers but is not drawn (app.css): put the table under a heading that says what it holds.
  * @param {object} o
  * @param {number} [o.limit]  show this many rows, with a "Show all" toggle for the rest
  * @param {(row) => string} [o.rowClass]
@@ -385,12 +386,18 @@ let menuSeq = 0;
  * End move between items; opening from the keyboard (Enter, Space,
  * ArrowDown) focuses the first usable item; closing returns focus to the
  * button. Items: [{ label, hint?, disabled?, onSelect }]; a disabled item
- * stays reachable (aria-disabled) so its hint is read out.
+ * stays reachable (aria-disabled) so its hint is read out. caret: false for a
+ * button that already looks like a menu (⋯).
  * Returns [button, menu]: keep them next to each other.
  */
-export function menuButton(label, items, { className = '' } = {}) {
+export function menuButton(label, items, { className = '', caret = true } = {}) {
     const id = `menu-${++menuSeq}`;
-    const trigger = h(`button${className}`, { type: 'button', id: `${id}-trigger`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': id }, label, h('span.menu-caret', { 'aria-hidden': 'true' }, ' ▾'));
+    const trigger = h(
+        `button${className}`,
+        { type: 'button', id: `${id}-trigger`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': id },
+        label,
+        caret ? h('span.menu-caret', { 'aria-hidden': 'true' }, ' ▾') : null,
+    );
     const buttons = items.map((it) =>
         h(
             'button',

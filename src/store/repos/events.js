@@ -58,6 +58,21 @@ export function add(level, category, message, refs = {}) {
     return event;
 }
 
+const COLS = 'id, ts, level, category, database_id, server_id, operation_id, actor, message, data';
+const shape = (r) => ({ ...r, data: r.data ? JSON.parse(r.data) : null });
+
+/** The columns of an event row and its JSON parsing, for queries that join events (repos/activity.js). */
+export { COLS as EVENT_COLUMNS, shape as shapeEvent };
+
+/** The events of the given operations, oldest first. */
+export function ofOperations(ids) {
+    if (!ids.length) return [];
+    return getDb()
+        .prepare(`SELECT ${COLS} FROM events WHERE operation_id IN (${ids.map(() => '?').join(', ')}) ORDER BY id`)
+        .all(...ids)
+        .map(shape);
+}
+
 /**
  * @param {{databaseId?:number, serverId?:number, operationId?:number, peopleOnly?:boolean, limit?:number, beforeId?:number}} [f]
  *   peopleOnly: only what a user did (the audit trail), not what Mostly-On did by itself.
@@ -82,11 +97,11 @@ export function list({ databaseId, serverId, operationId, peopleOnly = false, li
         where.push('id<?');
         args.push(beforeId);
     }
-    const sqlText = `SELECT id, ts, level, category, database_id, server_id, operation_id, actor, message, data
+    const sqlText = `SELECT ${COLS}
         FROM events ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
         ORDER BY id DESC LIMIT ?`;
     return getDb()
         .prepare(sqlText)
         .all(...args, Math.min(Math.max(1, limit | 0), 1000))
-        .map((r) => ({ ...r, data: r.data ? JSON.parse(r.data) : null }));
+        .map(shape);
 }

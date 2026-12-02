@@ -28,9 +28,9 @@ export function canResume(op) {
     return CLOSABLE.includes(op.status) && !!RESUMERS[op.type];
 }
 
-/** Not backups, and not job runs: a failed run is history, the job's next run is what counts. */
+/** Not backups, job runs or test restores: a failed run is history, the next run is what counts. */
 export function canResolve(op) {
-    return CLOSABLE.includes(op.status) && op.type !== 'backup' && op.type !== 'job';
+    return CLOSABLE.includes(op.status) && !['backup', 'job', 'test_restore'].includes(op.type);
 }
 
 /**

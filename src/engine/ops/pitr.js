@@ -65,7 +65,7 @@ function managedDb(databaseId) {
 }
 
 /** The database's backups in its current family (msdb keeps history of dropped namesakes). */
-function familyFiles(db) {
+export function familyFiles(db) {
     return backups.all(db.id).filter((f) => !db.family_guid || !f.family_guid || f.family_guid === db.family_guid);
 }
 
@@ -121,7 +121,7 @@ export function checkPointInTime(range, at, { mode }) {
 // --- restoring one copy to the point in time ----------------------------------------------
 
 /** The plan's files, from the ids saved in the operation. */
-function planFiles(ctx) {
+export function planFiles(ctx) {
     const get = (id) => {
         const f = backups.get(id);
         if (!f) throw new Error(`Backup file #${id} is no longer in the catalog`);
@@ -155,28 +155,41 @@ function stopAtFor(log, at, restoringServerId) {
  * Restores FULL, DIFF and logs (WITH STOPAT) of the plan as `name` on
  * `server`, leaving it RESTORING at the point in time. Resumable: progress is kept
  * in ctx.state.restored[key].
+ * at: null restores every log of the plan whole (a test restore: no STOPAT).
+ * testCopy: the FULL creates a test copy (P.restoreDatabase).
+ * onTimed(ms): after each RESTORE, how long the statement itself took (not the
+ * wait for a free connection).
  * Returns { position, reached, logIds } (logIds: the logs actually restored).
  */
-async function restoreToPointInTime(ctx, { key, server, name, files, at, moves, replace = false, mustNotExist = false, logIds = null, priority = false }) {
+export async function restoreChain(
+    ctx,
+    { key, server, name, files, at, moves, replace = false, mustNotExist = false, testCopy = false, logIds = null, priority = false, onTimed = null },
+) {
     const get = () => ctx.state.restored?.[key] ?? {};
     const mark = (patch) => ctx.save({ restored: { ...(ctx.state.restored ?? {}), [key]: { ...get(), ...patch } } });
     const sqlPath = (f) => translatePath(f.rel_path, server, pathOpts('rel', 'sql'));
     const onInfo = (m) => ctx.progress(`${server.name}: ${m}`);
     // A rollback (priority) never waits for a free connection on the server; a copy takes its turn.
     const runOpts = { timeoutMs: 0, onInfo, onWait: (t) => ctx.progress(t), priority };
-    const t = new Date(at).getTime();
+    const run = async (c) => {
+        let started = null;
+        const r = await P.run(server.id, c, { ...runOpts, onStart: () => (started = Date.now()) });
+        if (started !== null) onTimed?.(Date.now() - started);
+        return r;
+    };
+    const t = at == null ? null : new Date(at).getTime();
 
     if (!get().full) {
         if (!(await confirmOnDisk(files.full))) throw new Error(`Backup file ${files.full.rel_path} is missing from the backup share`);
         ctx.progress(`${server.name}: restoring ${files.full.rel_path}`);
         await assertSameBackup(server, files.full, sqlPath(files.full));
-        await P.run(server.id, P.restoreDatabase({ db: name, path: sqlPath(files.full), moves, replace, mustNotExist }), runOpts);
+        await run(P.restoreDatabase({ db: name, path: sqlPath(files.full), moves, replace, mustNotExist, testCopy }));
         mark({ full: true });
     }
     if (files.diff && !get().diff) {
         ctx.progress(`${server.name}: restoring ${files.diff.rel_path}`);
         await assertSameBackup(server, files.diff, sqlPath(files.diff));
-        await P.run(server.id, P.restoreDatabase({ db: name, path: sqlPath(files.diff) }), runOpts);
+        await run(P.restoreDatabase({ db: name, path: sqlPath(files.diff) }));
         mark({ diff: true });
     }
 
@@ -196,22 +209,22 @@ async function restoreToPointInTime(ctx, { key, server, name, files, at, moves, 
             mark({ logs: [...applied], attempting: null });
         }
         if (applied.has(log.id)) {
-            if (stopReached(position, log)) return { position, reached: true, logIds: [...applied] };
+            if (t !== null && stopReached(position, log)) return { position, reached: true, logIds: [...applied] };
             continue;
         }
         if (position && L.lte(log.last_lsn, position)) continue; // the base already holds all of it
         if (!(await confirmOnDisk(log))) throw new Error(`Backup file ${log.rel_path} is missing from the backup share`);
         // Only a log that may hold the point in time gets STOPAT: earlier ones are restored whole,
         // so servers in other time zones never stop too early.
-        const mayHold = !log.backup_finish || new Date(log.backup_finish).getTime() + SECOND_MS >= t;
+        const mayHold = t !== null && (!log.backup_finish || new Date(log.backup_finish).getTime() + SECOND_MS >= t);
         ctx.progress(`${server.name}: restoring ${log.rel_path}${mayHold ? ' up to the point in time' : ''}`);
         await assertSameBackup(server, log, sqlPath(log));
         mark({ attempting: log.id, before: position });
-        await P.run(server.id, P.restoreLog({ db: name, path: sqlPath(log), stopAt: mayHold ? stopAtFor(log, at, server.id) : null }), runOpts);
+        await run(P.restoreLog({ db: name, path: sqlPath(log), stopAt: mayHold ? stopAtFor(log, at, server.id) : null }));
         applied.add(log.id);
         mark({ logs: [...applied], attempting: null });
         position = await live();
-        if (stopReached(position, log)) return { position, reached: true, logIds: [...applied] };
+        if (t !== null && stopReached(position, log)) return { position, reached: true, logIds: [...applied] };
     }
     return { position, reached: false, logIds: [...(get().logs ?? [])] };
 }
@@ -259,7 +272,7 @@ function copySteps({ db, target, params }) {
             label: `Restore ${name} on ${target.name} to the point in time`,
             guidance: `${name} on ${target.name} is only partly restored (RESTORING). Fix the cause and resume, or remove it with DROP DATABASE [${name}]; on ${target.name} and mark the operation resolved. ${db.name} itself is not affected.`,
             run: async (ctx) => {
-                const r = await restoreToPointInTime(ctx, { key: 'copy', server: target, name, files: planFiles(ctx), at: params.at, moves: ctx.state.moves, mustNotExist: true });
+                const r = await restoreChain(ctx, { key: 'copy', server: target, name, files: planFiles(ctx), at: params.at, moves: ctx.state.moves, mustNotExist: true });
                 ctx.save({ stoppedAt: r.position });
                 return `${r.logIds.length} log backup(s) restored; stopped at LSN ${r.position}`;
             },
@@ -410,7 +423,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
                 const files = planFiles(ctx);
                 const moves = ctx.state.moves?.primary ?? (await placeInPlace(primaryServer, db.name, files.full));
                 ctx.save({ moves: { ...(ctx.state.moves ?? {}), primary: moves } });
-                const r = await restoreToPointInTime(ctx, { key: 'primary', server: primaryServer, name: db.name, files, at, moves, replace: true, priority: true });
+                const r = await restoreChain(ctx, { key: 'primary', server: primaryServer, name: db.name, files, at, moves, replace: true, priority: true });
                 ctx.save({ stoppedAt: r.position, usedLogIds: r.logIds });
                 return `${r.logIds.length} log backup(s) restored; stopped at LSN ${r.position}`;
             },
@@ -490,7 +503,7 @@ async function rollbackSecondaries(ctx, db, at) {
                 if (!health.getHealth(server.id)?.ok) return { r, ok: false, why: `${server.name} is unreachable` };
                 try {
                     const moves = await placeInPlace(server, db.name, files.full);
-                    const res = await restoreToPointInTime(ctx, { key, server, name: db.name, files, at, moves, replace: true, logIds: ctx.state.usedLogIds, priority: true });
+                    const res = await restoreChain(ctx, { key, server, name: db.name, files, at, moves, replace: true, logIds: ctx.state.usedLogIds, priority: true });
                     const l = await inspect.dbRestoreState(server.id, db.name);
                     const off = lineageProblem({ position: l?.position, forkGuid: l?.forkGuid, lineage });
                     if (off) return { r, ok: false, why: off };

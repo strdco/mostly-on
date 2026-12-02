@@ -141,6 +141,38 @@ export async function query(serverId, text, params = {}, opts = {}) {
     }
 }
 
+/** SQL Server chose the statement as a deadlock victim (Msg 1205) and rolled it back. */
+export function isDeadlock(err) {
+    return [err, ...(err?.precedingErrors || [])].some((e) => e?.number === 1205 || e?.originalError?.info?.number === 1205);
+}
+
+/**
+ * Runs fn() again while it fails as a deadlock victim, up to `tries` runs in
+ * all, after a short random pause that grows with each try. Any other error,
+ * or the last deadlock, is thrown.
+ */
+export async function retryDeadlocks(fn, { tries = 3, pauseMs = 100 } = {}) {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await fn();
+        } catch (err) {
+            if (!isDeadlock(err) || attempt >= tries) throw err;
+            await new Promise((r) => setTimeout(r, pauseMs * attempt + Math.random() * pauseMs * 2));
+        }
+    }
+}
+
+/**
+ * query() for statements that only read (sql/inspect.js), with retryDeadlocks.
+ * A read can lose a deadlock to anything that changes metadata at the same
+ * moment, such as the setup script re-signing the helper procedures; running
+ * it again is harmless. Statements that change something (BACKUP, RESTORE, a
+ * job's batch) never come through here.
+ */
+export function readQuery(serverId, text, params = {}, opts = {}) {
+    return retryDeadlocks(() => query(serverId, text, params, opts));
+}
+
 /**
  * Open a private connection (no pooling) and pass a runner to fn. The
  * connection is closed afterwards whatever happens.

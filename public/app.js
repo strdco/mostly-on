@@ -3,11 +3,9 @@ import { get, post, setCsrf } from './api.js';
 import { h, clear, toast, menuButton } from './dom.js';
 import { loginView } from './views/login.js';
 import { serversView, serverDetailView } from './views/servers.js';
-import { eventsView } from './views/events.js';
 import { overviewView } from './views/overview.js';
 import { databaseView } from './views/database.js';
-import { operationsView } from './views/operations.js';
-import { alertsView } from './views/alerts.js';
+import { activityView } from './views/activity.js';
 import { settingsView } from './views/settings.js';
 import { usersView } from './views/users.js';
 import { jobsView } from './views/jobs.js';
@@ -26,10 +24,8 @@ const routes = [
     [/^\/databases\/(\d+)$/, (m) => databaseView(Number(m[1]))],
     [/^\/servers$/, () => serversView()],
     [/^\/servers\/(\d+)$/, (m) => serverDetailView(Number(m[1]))],
-    [/^\/events$/, () => eventsView()],
-    [/^\/operations$/, () => operationsView()],
+    [/^\/activity$/, () => activityView()],
     [/^\/jobs$/, () => jobsView()],
-    [/^\/alerts$/, () => alertsView()],
     [/^\/settings$/, () => settingsView()],
     [/^\/users$/, () => usersView({ currentUser: () => state.user })],
 ];
@@ -69,8 +65,48 @@ const navObserver = new ResizeObserver(() => layoutNav());
 navObserver.observe(topbar);
 navObserver.observe(siteMenu);
 
+// --- the count of active alerts: on the Activity link, and on the Menu button
+// while the links are folded away behind it. Red when any alert is an error.
+const navCounts = topbar.querySelectorAll('.nav-count');
+let alertCount = { n: 0, severity: '' };
+let alertCountTimer = 0;
+
+async function updateAlertCount() {
+    if (!state.user || state.mustChangePassword) return;
+    let alerts;
+    try {
+        alerts = await get('/api/alerts?status=active');
+    } catch {
+        return; // signed out meanwhile, or offline: the next update fixes it
+    }
+    const n = alerts.length;
+    const severity = alerts.some((a) => a.severity === 'error') ? 'err' : 'warn';
+    if (n === alertCount.n && severity === alertCount.severity) return;
+    alertCount = { n, severity };
+    for (const el of navCounts) {
+        el.hidden = !n;
+        el.dataset.severity = severity;
+        el.replaceChildren(String(n), h('span.visually-hidden', ` active alert${n === 1 ? '' : 's'}`));
+    }
+    // Its width changed: check that the navigation still fits on one row.
+    lastHeaderWidth = 0;
+    layoutNav();
+}
+
+function alertCountSoon() {
+    clearTimeout(alertCountTimer);
+    alertCountTimer = setTimeout(updateAlertCount, 400);
+}
+
+// Alerts, Operations and Events were pages of their own before Activity took
+// them in: old bookmarks, and links in notifications already sent, land there.
+const FORMER_PAGES = /^\/(alerts|operations|events)$/;
+
 function currentPath() {
-    return location.hash.replace(/^#/, '') || '/';
+    const path = location.hash.replace(/^#/, '') || '/';
+    if (!FORMER_PAGES.test(path)) return path;
+    history.replaceState(null, '', '#/activity');
+    return '/activity';
 }
 
 function markNav(path) {
@@ -212,7 +248,10 @@ function connectStream() {
     }
     const es = new EventSource('/api/stream');
     state.stream = es;
-    es.onopen = heardFromServer;
+    es.onopen = () => {
+        heardFromServer();
+        alertCountSoon(); // alerts may have changed while the stream was down
+    };
     es.addEventListener('ping', heardFromServer);
     es.onerror = () => {
         if (state.stream !== es) return;
@@ -229,6 +268,7 @@ function connectStream() {
         } catch {
             return;
         }
+        if (evt.type === 'alert.changed') alertCountSoon();
         state.current?.onEvent?.(evt);
     };
     for (const type of ['event', 'server.health', 'database.changed', 'replica.changed', 'backup.started', 'backup.finished', 'restore.finished', 'operation.updated', 'alert.changed', 'backup.failed', 'discovery.changed', 'foreign.detected', 'users.changed', 'job.updated']) {
@@ -267,7 +307,10 @@ function onLogin(me) {
     state.mustChangePassword = !!me.mustChangePassword;
     setCsrf(me.csrfToken);
     if (state.user !== wasUser) renderAccount();
-    if (!state.mustChangePassword) connectStream();
+    if (!state.mustChangePassword) {
+        connectStream();
+        alertCountSoon();
+    }
     render();
 }
 

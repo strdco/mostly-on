@@ -3,7 +3,7 @@
 // files go (src/engine/restore-plan.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { restorableRange, pointInTimePlan, stopReached, stopAtLocal } from '../../src/engine/chain.js';
+import { restorableRange, pointInTimePlan, stopReached, stopAtLocal, latestChain } from '../../src/engine/chain.js';
 import { copyMoves, inPlaceMoves } from '../../src/engine/restore-plan.js';
 import { checkPointInTime } from '../../src/engine/ops/pitr.js';
 
@@ -172,4 +172,35 @@ test('a rollback restores every file where the database keeps it now', () => {
         { from: 'Sales_log', to: '/var/opt/mssql/data/Sales_log.ldf' },
         { from: 'Archive', to: '/var/opt/mssql/data/Sales_archive.ndf' },
     ]);
+});
+
+// --- test restores: the newest FULL, its newest DIFF, then every log after it ---
+
+test('a test restore takes the newest FULL, its newest DIFF and every log backup after it', () => {
+    const full = file('FULL', 1, 100, 0);
+    const l1 = file('LOG', 100, 200, 10);
+    const diff = file('DIFF', 1, 250, 25, { base: full.backup_set_uuid });
+    const l2 = file('LOG', 200, 300, 30);
+    const l3 = file('LOG', 300, 400, 40);
+    const plan = latestChain({ files: [full, l1, diff, l2, l3] });
+    assert.equal(plan.problem, undefined);
+    assert.equal(plan.full.id, full.id);
+    assert.equal(plan.diff.id, diff.id);
+    assert.deepEqual(plan.logs.map((f) => f.id), [l2.id, l3.id], 'l1 is inside the DIFF already');
+});
+
+test('a test restore of a database without log backups (backups only) is the FULL, plus its DIFF', () => {
+    const full = file('FULL', 1, 100, 0);
+    const diff = file('DIFF', 1, 150, 30, { base: full.backup_set_uuid });
+    assert.deepEqual(latestChain({ files: [full] }), { full, diff: null, logs: [] });
+    assert.deepEqual(latestChain({ files: [full, diff] }), { full, diff, logs: [] });
+});
+
+test('a test restore fails with the reason when there is no FULL, or a log backup is missing', () => {
+    assert.match(latestChain({ files: [file('LOG', 1, 100, 0)] }).problem, /no FULL backup/);
+    const full = file('FULL', 1, 100, 0);
+    const gap = latestChain({ files: [full, file('LOG', 100, 200, 10), file('LOG', 300, 400, 30)] });
+    assert.match(gap.problem, /Some log backups after Sales\/FULL\/f\d+ cannot be restored: A log backup is missing/);
+    const gone = latestChain({ files: [full, file('LOG', 100, 200, 10, { status: 'missing' })] });
+    assert.match(gone.problem, /missing from disk/);
 });
