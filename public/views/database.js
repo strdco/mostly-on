@@ -124,7 +124,7 @@ function shortTestSchedule(s) {
 
 function testScheduleCell(db, choices) {
     const s = db.test_restore.schedule;
-    if (!choices.length) return h('span.muted', 'Test restores need a second SQL Server: they never run on the primary.');
+    if (!choices.length) return h('span.muted', 'Test restore cannot run on the primary server.');
     if (!s?.enabled) return tipBadge('off', '', TEST_OFF_HELP);
     return [
         `${shortTestSchedule(s)} on ${s.server_name}`,

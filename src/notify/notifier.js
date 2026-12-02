@@ -1,6 +1,8 @@
 // Notification channels. A channel is
-//   { name, configured: boolean, send({ title, message, priority, url, urlTitle }) }
+//   { name, configured: boolean, send({ title, message, html, priority, url, urlTitle }) }
 // where send() resolves when the message was accepted and throws otherwise.
+// `html` (optional) is `message` with some <b> and <font color> markup, for
+// channels that show it; the others send `message`.
 // Pushover is the only channel today; others register the same way.
 
 const channels = [];

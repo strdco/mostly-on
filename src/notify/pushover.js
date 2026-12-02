@@ -12,8 +12,9 @@ export function createPushover({ appToken, userKey, apiUrl }) {
     return {
         name: 'pushover',
         configured: !!(appToken && userKey),
-        async send({ title, message, priority = 0, url, urlTitle }) {
-            const form = new URLSearchParams({ token: appToken, user: userKey, title: clip(title, LIMITS.title), message: clip(message, LIMITS.message), priority: String(priority) });
+        async send({ title, message, html, priority = 0, url, urlTitle }) {
+            const form = new URLSearchParams({ token: appToken, user: userKey, title: clip(title, LIMITS.title), message: clip(html || message, LIMITS.message), priority: String(priority) });
+            if (html) form.set('html', '1'); // bold, coloured labels
             if (url) form.set('url', clip(url, LIMITS.url));
             if (url && urlTitle) form.set('url_title', clip(urlTitle, LIMITS.url_title));
             let res;

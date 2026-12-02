@@ -162,10 +162,26 @@ test('one batched message: new errors first, quiet when only resolved', () => {
     assert.equal(quiet.message, 'RESOLVED (after 1 h 30 min): a message');
 });
 
+test('the HTML message puts the labels in bold and colour, and escapes the rest', () => {
+    const n = (type, severity, message, extra = {}) => ({ type, key: message, severity, message, firstSeenAt: new Date(T0).toISOString(), resolvedAt: null, link: null, ...extra });
+    const b = formatBatch(
+        [n('new', 'error', 'Backup of <Sales & Co> failed'), n('new', 'warn', 'w'), n('resolved', 'error', 'r', { resolvedAt: new Date(T0 + 12 * MIN).toISOString() })],
+        { publicUrl: 'http://x', now: T0 + HOUR },
+    );
+    assert.deepEqual(b.html.split('\n'), [
+        '<b><font color="#d32f2f">ERROR</font></b>: Backup of &lt;Sales &amp; Co&gt; failed',
+        '<b><font color="#e67e00">WARNING</font></b>: w',
+        '<b><font color="#2e7d32">RESOLVED</font></b> (after 12 min): r',
+    ]);
+    assert.equal(b.message.split('\n')[0], 'ERROR: Backup of <Sales & Co> failed', 'the plain message is unchanged');
+});
+
 test('a long batch is cut with a count of what was left out', () => {
     const many = Array.from({ length: 40 }, (_, i) => ({ type: 'new', key: `k${i}`, severity: 'error', message: `Database number ${i} is not ONLINE on its primary server somewhere`, firstSeenAt: new Date(T0).toISOString() }));
     const b = formatBatch(many, { publicUrl: 'http://x', now: T0 });
     assert.ok(b.message.length <= 1024, `message is ${b.message.length} chars`);
+    assert.ok(b.html.length <= 1024, `html is ${b.html.length} chars`);
+    assert.match(b.html, /… and \d+ more$/);
     assert.match(b.message, /… and \d+ more$/);
     assert.equal(b.title, 'Mostly-On: 40 new');
 });
