@@ -245,6 +245,8 @@ export function manage({ name, familyGuid, primaryServerId, backupOnly = false, 
             .prepare("INSERT INTO database_replicas (database_id, server_id, role, chain_state, updated_at) VALUES (?, ?, 'primary', 'ok', ?)")
             .run(row.id, primaryServerId, now);
         defaultSchedules(row.id, { fullOnly });
+        // Test restores are opt-in: managed again, they start off.
+        getDb().prepare('DELETE FROM test_restore_schedules WHERE database_id=?').run(row.id);
         // A log-shipped name is managed on every server; a backups-only one only on its own.
         // Managed, it needs backups: a "Does not need backup" mark goes too.
         for (const table of ['discovered_databases', 'backups_not_needed']) {
@@ -273,6 +275,7 @@ export function unmanage(id, { stoppedBy = 'person' } = {}) {
     tx(() => {
         getDb().prepare("UPDATE databases SET status='unmanaged', stopped_by=?, auto_seed=0, updated_at=? WHERE id=?").run(stoppedBy, nowIso(), id);
         getDb().prepare('UPDATE schedules SET enabled=0 WHERE database_id=?').run(id);
+        getDb().prepare('UPDATE test_restore_schedules SET enabled=0, next_run_at=NULL WHERE database_id=?').run(id);
         getDb().prepare('DELETE FROM database_replicas WHERE database_id=?').run(id);
     });
 }

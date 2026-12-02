@@ -87,7 +87,7 @@ export function list(f = {}) {
         args.push(f.beforeId);
     }
     if (!f.includeRoutine) {
-        where.push("NOT (type IN ('backup', 'job') AND status='succeeded' AND json_extract(params, '$.trigger')='schedule')");
+        where.push("NOT (type IN ('backup', 'job', 'test_restore') AND status='succeeded' AND json_extract(params, '$.trigger')='schedule')");
     }
     return getDb()
         .prepare(`SELECT ${COLS} FROM operations ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`)
@@ -122,18 +122,20 @@ export function failedBackups() {
 
 /**
  * Top-level operations (seeds, failovers ...) that failed or were interrupted and are not resolved.
- * Not backups (they have their own alerts) and not job runs (a job alerts per failed run if asked to).
+ * Not backups (they have their own alerts), not job runs (a job alerts per failed run if asked to),
+ * and not test restores (their database's test restore alert covers them, and the next run starts over).
  */
 export function needingAttention() {
     return getDb()
-        .prepare(`SELECT ${COLS} FROM operations WHERE type NOT IN ('backup', 'job') AND parent_id IS NULL AND status IN ('failed', 'interrupted') ORDER BY id`)
+        .prepare(`SELECT ${COLS} FROM operations WHERE type NOT IN ('backup', 'job', 'test_restore') AND parent_id IS NULL AND status IN ('failed', 'interrupted') ORDER BY id`)
         .all()
         .map(shape);
 }
 
 /**
- * Deletes routine operations older than the cutoff: successful backups, and
- * successful scheduled job runs (but not a job's last run).
+ * Deletes routine operations older than the cutoff: successful backups,
+ * successful scheduled job runs (but not a job's last run), and successful
+ * scheduled test restores (their results stay in test_restores).
  */
 export function purgeRoutine(beforeIso) {
     const backups = getDb()
@@ -148,5 +150,8 @@ export function purgeRoutine(beforeIso) {
                AND id NOT IN (SELECT last_operation_id FROM jobs WHERE last_operation_id IS NOT NULL)`,
         )
         .run(beforeIso).changes;
-    return backups + jobRuns;
+    const testRuns = getDb()
+        .prepare(`DELETE FROM operations WHERE type='test_restore' AND status='succeeded' AND json_extract(params, '$.trigger')='schedule' AND finished_at<?`)
+        .run(beforeIso).changes;
+    return backups + jobRuns + testRuns;
 }

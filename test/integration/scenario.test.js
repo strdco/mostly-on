@@ -11,6 +11,8 @@
 //   5b. restore copies as they were at a point in time (from the backups, and after a fresh log backup)
 //   5c. roll the database back to a point in time; the secondary follows the new branch
 //   5g. jobs: run as Mostly-On's login on the primary, one at a time, stopped by hand, and after a failover
+//   5h. test restores: never on the primary, one at a time per server, timed, CHECKDB finds damage that
+//       backup checksums cannot, the copies are dropped again, and a failover moves them to the former primary
 //   6. alerts: one notification per problem, none re-sent after a controller restart
 //   6b. a log-shipped database switched to BULK_LOGGED recovery raises an alert; back in FULL, shipping catches up
 //   7. a backup file replaced after it was taken is never restored
@@ -561,6 +563,98 @@ test('5g. jobs run as Mostly-On\'s login on the primary, one at a time, can be s
             await api.call('DELETE', `/api/jobs/${id}`).catch(() => {});
         }
         await q(await primaryName(), `USE ${DB}; IF USER_ID(N'mostly_on') IS NOT NULL DROP USER mostly_on;`).catch(() => {});
+    }
+});
+
+test('5h. test restores: never on the primary, one at a time per server, CHECKDB finds damage, a failover moves them', async () => {
+    const TEST_DB = 'ItTest';
+    const primary = await primaryName();
+    const secondary = primary === 'sql1' ? 'sql2' : 'sql1';
+    const weekly = (serverName, over = {}) => ({ enabled: true, kind: 'weekly', weekday: 0, at_time: '03:00', checkdb: true, server_id: ids[serverName], ...over });
+    const finished = (id) =>
+        waitFor(
+            `the test restore of database #${id} to finish`,
+            async () => {
+                const [r] = await api.get(`/api/databases/${id}/test-restores?limit=1`);
+                return r && r.status !== 'running' ? r : null;
+            },
+            { timeout: 600_000, interval: 2000 },
+        );
+    const copiesOn = async (server) => (await q(server, "SELECT name FROM sys.databases WHERE name LIKE N'%[_]restore[_]test';")).map((r) => r.name);
+    let testId = null;
+    try {
+        // Never on the primary.
+        await assert.rejects(api.put(`/api/databases/${dbId}/test-restore`, weekly(primary)), (err) => err.status === 400 && /never run on the primary/.test(err.message));
+        await api.put(`/api/databases/${dbId}/test-restore`, weekly(secondary));
+        // A log backup after the newest FULL, whenever that was: the test restore takes it too.
+        await succeeded(api.waitOp((await api.post(`/api/databases/${dbId}/backups`, { type: 'LOG' })).operation.id));
+
+        // A second database, damaged where backup checksums cannot see it: an index whose keys are out of order.
+        await q(primary, `IF DB_ID(N'${TEST_DB}') IS NULL CREATE DATABASE ${TEST_DB};`);
+        await q(primary, `ALTER DATABASE ${TEST_DB} SET RECOVERY SIMPLE;`);
+        await q(
+            primary,
+            `USE ${TEST_DB};
+             CREATE TABLE dbo.t (id int NOT NULL PRIMARY KEY, v int NOT NULL);
+             CREATE INDEX ix_v ON dbo.t (v);
+             INSERT INTO dbo.t (id, v) SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;
+             CHECKPOINT;`,
+        );
+        const [{ page }] = await q(
+            primary,
+            `SELECT TOP (1) pa.allocated_page_page_id AS page
+             FROM sys.dm_db_database_page_allocations(DB_ID(N'${TEST_DB}'), OBJECT_ID(N'${TEST_DB}.dbo.t'), 2, NULL, N'DETAILED') AS pa
+             WHERE pa.page_type_desc=N'INDEX_PAGE' AND pa.page_level=0
+             ORDER BY pa.allocated_page_page_id;`,
+        );
+        // Through the buffer pool (last argument 0), so the page checksum is recomputed and the backup succeeds.
+        await q(primary, `ALTER DATABASE ${TEST_DB} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DBCC WRITEPAGE (N'${TEST_DB}', 1, ${Number(page)}, 97, 1, 0x7F, 0); ALTER DATABASE ${TEST_DB} SET MULTI_USER;`);
+        const m = await api.post('/api/databases', { server_id: ids[primary], name: TEST_DB });
+        testId = m.database.id;
+        await succeeded(api.waitOp(m.operation.id));
+        await api.put(`/api/databases/${testId}/test-restore`, weekly(secondary));
+
+        // Both by hand, at once: the second waits for the first, on the same server.
+        const first = await api.post(`/api/databases/${dbId}/test-restore/run`, {});
+        assert.equal(first.running?.serverName, secondary, 'started at once');
+        const second = await api.post(`/api/databases/${testId}/test-restore/run`, {});
+        assert.equal(second.waiting?.behind, DB);
+        const a = await finished(dbId);
+        const b = await finished(testId);
+        assert.ok(b.started_at >= a.finished_at, `one at a time on ${secondary}: ${a.started_at} to ${a.finished_at}, then ${b.started_at} to ${b.finished_at}`);
+
+        // ItShop: its FULL and every log backup after it restored, timed, and clean.
+        assert.equal(a.status, 'succeeded', a.error);
+        assert.equal(a.server_name, secondary);
+        assert.equal(a.checkdb, 'ok');
+        assert.ok(a.restore_seconds > 0);
+        assert.ok(a.log_count >= 1, 'its log backups too');
+        assert.equal(a.copy_dropped, true);
+        // ItTest: it restores, but CHECKDB finds the damage, and an alert says so.
+        assert.equal(b.status, 'failed');
+        assert.equal(b.checkdb, 'errors', b.error);
+        assert.ok(b.checkdb_errors >= 1);
+        assert.match(b.checkdb_summary, /Keys out of order/);
+        assert.equal(b.log_count, 0, 'SIMPLE recovery: the FULL only');
+        assert.equal(b.copy_dropped, true);
+        await waitFor('the CHECKDB alert', async () => (await api.get('/api/alerts?status=active')).some((x) => x.kind === 'test_restore' && x.database_id === testId && x.severity === 'error'), {
+            timeout: 60_000,
+        });
+        // The copies are gone and nothing is left registered; they were never offered as databases to manage.
+        assert.deepEqual(await copiesOn(secondary), []);
+        assert.equal((await q(secondary, 'SELECT COUNT(*) AS n FROM master.mostly_on.test_copies;'))[0].n, 0);
+        assert.ok(!(await api.get('/api/events?limit=500')).some((e) => e.category === 'discovery' && /_restore_test/.test(e.message)));
+        assert.equal((await api.get('/api/databases')).find((d) => d.id === dbId).test_restore.last.id, a.id, 'the Overview has it');
+
+        // A failover onto the test server moves test restores to the former primary, and failing back moves them back.
+        await failover(secondary, { tail_log: true });
+        assert.equal((await api.get(`/api/databases/${dbId}`)).test_restore.schedule.server_id, ids[primary]);
+        await failover(primary, { tail_log: true });
+        assert.equal((await api.get(`/api/databases/${dbId}`)).test_restore.schedule.server_id, ids[secondary]);
+    } finally {
+        await api.put(`/api/databases/${dbId}/test-restore`, { enabled: false, kind: 'weekly', weekday: 0, at_time: '03:00' }).catch(() => {});
+        if (testId) await api.post(`/api/databases/${testId}/unmanage`, { confirm: TEST_DB }).catch(() => {});
+        await q(primary, `IF DB_ID(N'${TEST_DB}') IS NOT NULL BEGIN; ALTER DATABASE ${TEST_DB} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ${TEST_DB}; END;`).catch(() => {});
     }
 });
 

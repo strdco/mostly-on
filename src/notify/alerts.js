@@ -20,6 +20,9 @@
 //   disk:<srv>:<volume>   little free space where a server keeps database files (public/views/space.js:
 //                         warning when amber, error when red)
 //   share:<path>          little free space on the backup share, as the controller sees it (same limits)
+//   test_restore:<db>     the newest test restore of a database (with test restores on) failed, or CHECKDB
+//                         found errors in it (error); CHECKDB could not finish, or the test server was
+//                         unreachable (warning). Resolves when a later test restore succeeds.
 // Database conditions are suppressed while a failover or reseed holds the
 // database (their own failure raises op:<id>), per-database checks on an
 // unreachable server are left to server:<srv>, and restore and lag checks on a
@@ -40,6 +43,8 @@ import { pendingDrop } from '../engine/auto-manage.js';
 import { lagOf } from '../engine/restore-loop.js';
 import { isBackupOnly, dbLabel, skippedTypes } from '../engine/backup-rules.js';
 import * as schedules from '../store/repos/schedules.js';
+import * as testRestores from '../store/repos/test-restores.js';
+import { backupsText } from '../engine/ops/test-restore.js';
 import { lagLimits } from '../../public/views/lag.js';
 import { spaceLevel, spaceText } from '../../public/views/space.js';
 import * as diskSpace from '../engine/disk-space.js';
@@ -234,6 +239,13 @@ export function collectConditions() {
         });
     }
 
+    for (const db of databases.list()) {
+        if (!testRestores.getSchedule(db.id)?.enabled || pendingDrop(db.id)) continue;
+        const run = testRestores.latestFinished(db.id);
+        const c = run && testRestoreCondition(db, run, databases.primaryOf(db.id)?.server_name);
+        if (c) add({ ...c, key: `test_restore:${db.id}`, databaseId: db.id, serverId: run.server_id, link: link.db(db.id) });
+    }
+
     for (const f of foreign.allUnacknowledged()) {
         const local = f.backup_only_server_id != null; // no secondaries: only restoring by hand needs the file
         add({
@@ -262,6 +274,32 @@ export function collectConditions() {
         });
     }
     return out;
+}
+
+/**
+ * The alert for a database's newest finished test restore, or null if it went well.
+ * Returns { kind, severity, message }.
+ */
+export function testRestoreCondition(db, run, primaryName = null) {
+    const label = dbLabel(db);
+    if (run.checkdb === 'errors') {
+        const where = primaryName ? `${label} on ${primaryName}` : label;
+        return {
+            kind: 'test_restore',
+            severity: 'error',
+            message:
+                `CHECKDB found ${plural(run.checkdb_errors ?? 0, 'consistency error')} in a test restore of ${label} (${backupsText(run)}). ` +
+                `The backup, and probably ${where}, is damaged: run DBCC CHECKDB on ${where} as soon as you can.`,
+        };
+    }
+    if (run.status === 'failed') {
+        const unreachable = /is unreachable/.test(run.error ?? '');
+        return { kind: 'test_restore', severity: unreachable ? 'warn' : 'error', message: `The test restore of ${label} on ${run.server_name} failed: ${run.error || 'unknown error'}` };
+    }
+    if (run.checkdb === 'failed') {
+        return { kind: 'test_restore', severity: 'warn', message: `The backups of ${label} restored fine on ${run.server_name}, but CHECKDB could not finish: ${run.checkdb_summary || 'unknown error'}` };
+    }
+    return null;
 }
 
 /**

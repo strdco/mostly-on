@@ -11,6 +11,7 @@ export function opTitle(op) {
     if (op.type === 'pitr_copy') return ['Restore a copy as it was at ', timeTag(op.params.at), ` (${op.params.newName})`];
     if (op.type === 'pitr_rollback') return ['Roll back to ', timeTag(op.params.at)];
     if (op.type === 'job') return [h('a', { href: '#/jobs' }, `Job ${op.params.jobName}`), op.params.trigger === 'schedule' ? ' (schedule)' : ''];
+    if (op.type === 'test_restore') return `Test restore as ${op.params.copyName}${op.params.checkdb ? ', with CHECKDB' : ''}${op.params.trigger === 'schedule' ? ' (schedule)' : ''}`;
     const titles = {
         reseed: 'Reinitialize',
         planned_failover: 'Failover',

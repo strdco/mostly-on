@@ -24,7 +24,7 @@ const STATE_TEXT = {
 /** Plain-language state of one copy of a database, coloured by whether it is what its role needs. */
 export function stateText(live, role) {
     if (!live) return 'not found';
-    if (live.isInStandby) return 'read-only copy';
+    if (live.isInStandby) return 'read-only';
     if (role === 'primary' && live.state === 'RESTORING') return 'not online (RESTORING)';
     return STATE_TEXT[live.state] || live.state.toLowerCase();
 }
@@ -84,6 +84,12 @@ export function ageBadge(iso, expectMinutes) {
     const mins = (Date.now() - new Date(iso).getTime()) / 60000;
     const kind = !expectMinutes ? '' : mins > expectMinutes * 3 ? 'err' : mins > expectMinutes * 1.5 ? 'warn' : 'ok';
     return badge(ago(iso), kind);
+}
+
+/** How long a test restore or CHECKDB took: a small database restores in under a second, which is not "0s". */
+export function restoreTime(seconds) {
+    if (seconds === null || seconds === undefined) return '–';
+    return seconds < 1 ? 'under 1s' : formatDuration(Math.round(seconds));
 }
 
 export function formatDuration(seconds) {
@@ -288,7 +294,60 @@ export function expectedMinutes(schedule) {
     if (!schedule?.enabled) return null;
     if (schedule.kind === 'interval') return schedule.interval_minutes;
     if (schedule.kind === 'daily') return 24 * 60;
+    if (schedule.kind === 'days') return schedule.every_days * 24 * 60;
     return 7 * 24 * 60;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** The Last TEST cell, with the restore icon while a test restore runs. */
+export function lastTestCell(d) {
+    const running = d.test_restore?.running;
+    return withActivity(lastTestBadge(d), running && 'restore', running ? `A test restore is running now on ${running.serverName}` : '');
+}
+
+/** A failed test restore that only failed because its server could not be reached (a warning, as its alert is). */
+const unreachableOnly = (run) => /is unreachable/.test(run?.error ?? '');
+
+/**
+ * The "Last TEST" cell: how long ago the newest test restore ran. Red when it
+ * failed or CHECKDB found errors; amber when CHECKDB could not finish;
+ * otherwise it ages against its schedule like the backup columns. The tooltip
+ * says how long the restore took (without CHECKDB). Nothing for a database
+ * whose backups were never test restored.
+ */
+export function lastTestBadge(d) {
+    const t = d.test_restore;
+    const s = t?.schedule;
+    const last = t?.last;
+    if (!last) {
+        if (t?.running) return badge('running');
+        if (!s?.enabled) return null;
+        return tipBadge('not yet', '', ['Test restores are on, and none has run yet. The first one is due ', timeTag(s.next_run_at), '.']);
+    }
+    const at = last.finished_at;
+    const took = restoreTime(last.restore_seconds);
+    if (last.checkdb === 'errors') {
+        return tipBadge(ago(at), 'err', [
+            `CHECKDB found ${plural(last.checkdb_errors ?? 0, 'consistency error')} in the copy restored on ${last.server_name}, `,
+            timeTag(at),
+            `. The restore took ${took}. The database page says more.`,
+        ]);
+    }
+    if (last.status === 'failed') {
+        return tipBadge(ago(at), unreachableOnly(last) ? 'warn' : 'err', ['The test restore on ', last.server_name, ' failed, ', timeTag(at), `: ${last.error ?? 'unknown error'}`]);
+    }
+    const expect = s?.enabled ? expectedMinutes(s) : null;
+    const mins = (Date.now() - new Date(at).getTime()) / 60000;
+    const age = !expect ? 0 : mins > expect * 3 ? 2 : mins > expect * 1.5 ? 1 : 0;
+    const level = Math.max(age, last.checkdb === 'failed' ? 1 : 0);
+    const kind = level ? ['', 'warn', 'err'][level] : expect ? 'ok' : '';
+    const checked = {
+        ok: ' CHECKDB found no errors.',
+        failed: ` CHECKDB could not finish: ${last.checkdb_summary ?? 'unknown error'}`,
+        stopped: ` CHECKDB did not run: ${last.server_name} had become the primary.`,
+    }[last.checkdb];
+    return tipBadge(ago(at), kind, [`Restore took ${took} on ${last.server_name}, `, timeTag(at), '.', checked ?? '']);
 }
 
 /**
@@ -370,6 +429,10 @@ export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
         if (mins > expect * 3) flag(2, `last ${t} backup ${ago(at)}`);
         else if (mins > expect * 1.5) flag(1, `last ${t} backup ${ago(at)}`);
     }
+    const lastTest = d.test_restore?.schedule?.enabled ? d.test_restore.last : null;
+    if (lastTest?.checkdb === 'errors') flag(2, `CHECKDB found ${plural(lastTest.checkdb_errors ?? 0, 'error')} in its last test restore`);
+    else if (lastTest?.status === 'failed') flag(unreachableOnly(lastTest) ? 1 : 2, 'its last test restore failed');
+    else if (lastTest?.checkdb === 'failed') flag(1, 'CHECKDB could not finish in its last test restore');
     // Without secondaries (backups only), a log backup taken elsewhere only matters for a restore by hand.
     if (d.foreignLogBackups) flag(d.backup_only ? 1 : 2, 'log backup taken outside Mostly-On');
     const mine = alerts.filter((a) => a.database_id === d.id);
@@ -518,6 +581,11 @@ export function overviewView() {
                         className: 'col-age',
                         cell: (d) => (d.managed ? withActivity(lastBackupBadge(d, t), d.busy.includes(t.toLowerCase()) && 'backup', `A ${t} backup is running now`) : unmanagedBackupBadge(d, t)),
                     })),
+                    {
+                        label: 'Last TEST',
+                        className: 'col-age',
+                        cell: (d) => (d.managed ? lastTestCell(d) : null),
+                    },
                 ],
             }),
         );

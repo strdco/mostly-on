@@ -20,6 +20,7 @@ import * as diskSpace from './engine/disk-space.js';
 import * as autoManage from './engine/auto-manage.js';
 import * as scheduler from './engine/scheduler.js';
 import * as jobs from './engine/jobs.js';
+import * as testRestores from './engine/test-restores.js';
 import * as retention from './engine/retention.js';
 import * as restoreLoop from './engine/restore-loop.js';
 import { replicaRoutes } from './http/routes/replicas.js';
@@ -88,6 +89,7 @@ notifier.register(createPushover(cfg.pushover));
 if (!notifier.anyConfigured()) log.warn('No notification channel configured (PUSHOVER_APP_TOKEN, PUSHOVER_USER_KEY); alerts are only shown in the dashboard');
 alerts.start();
 await jobs.start(); // after the notifier: a run a restart cut off may send its alert
+testRestores.start(); // after reconcile: runs a restart cut off are marked interrupted, and their copies dropped later
 
 const deps = { cfg };
 const server = createHttpServer(cfg, (router) => {
@@ -115,6 +117,7 @@ async function shutdown(signal) {
     alerts.stop();
     scheduler.stop();
     jobs.stop();
+    testRestores.stop();
     restoreLoop.stop();
     retention.stop();
     discovery.stop();

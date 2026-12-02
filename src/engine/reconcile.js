@@ -78,6 +78,14 @@ export async function reconcileOnStartup() {
                 // Its connection closed with the controller, so SQL Server rolled back what it had not committed.
                 // engine/jobs.js reports it (an event, and the job's alert) when it starts.
                 finish(op, 'interrupted', 'Mostly-On restarted during the run. SQL Server rolled back anything the run had not committed.');
+            } else if (op.type === 'test_restore') {
+                // Not resumed: engine/test-restores.js drops the copy, and the next run starts over.
+                finish(op, 'interrupted', 'Mostly-On restarted during the test restore. Its copy is dropped, and the next run starts over.');
+                events.add('info', 'test_restore', `A restart cut off the test restore of ${databases.label(databases.get(op.database_id))} (operation #${op.id}); the next run starts over`, {
+                    databaseId: op.database_id,
+                    serverId: op.server_id,
+                    operationId: op.id,
+                });
             } else {
                 // Multi-step operations (seed, failover ...) are never resumed
                 // automatically; a user resumes or resolves them from the UI.

@@ -21,6 +21,8 @@ export const DEFAULTS = Object.freeze({
     'schedule.default_full': { kind: 'weekly', weekday: 0, at_time: '01:00' },
     'schedule.default_diff': { kind: 'daily', at_time: '01:30', enabled: false }, // DIFF backups are optional; only this default can be off
     'schedule.default_log': { kind: 'interval', interval_minutes: 5 },
+    // Test restores: what a database's test restores follow once they are turned on for it (off until then).
+    'schedule.default_test': { kind: 'weekly', weekday: 0, at_time: '03:00' },
 });
 
 const VALIDATORS = {

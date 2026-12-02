@@ -2,6 +2,9 @@ import { HttpError, idParam, actorOf } from '../router.js';
 import * as databases from '../../store/repos/databases.js';
 import * as backups from '../../store/repos/backups.js';
 import * as schedules from '../../store/repos/schedules.js';
+import * as testRestoresRepo from '../../store/repos/test-restores.js';
+import * as testRestores from '../../engine/test-restores.js';
+import { checkdbOffered } from '../../engine/ops/test-restore.js';
 import * as foreign from '../../store/repos/foreign.js';
 import * as ops from '../../store/repos/operations.js';
 import * as events from '../../store/repos/events.js';
@@ -22,6 +25,20 @@ import { pendingDropAt } from '../../engine/auto-manage.js';
 import { publish } from '../../bus.js';
 import { dbFolder } from '../../paths.js';
 import { isBackupOnly, isSystemName, skippedTypes, dbLabel, SYSTEM_DATABASE_IDS, ONLY_FULL_MASTER } from '../../engine/backup-rules.js';
+
+/**
+ * Test restores of a database: schedule (null: never set up), last (the newest
+ * finished run, or null), checkdb_offered (not for master), and what it does
+ * right now: running { serverId, serverName, since, runId } or waiting { since, behind }.
+ */
+function testRestoreSummary(db) {
+    return {
+        schedule: testRestoresRepo.getSchedule(db.id) ?? null,
+        last: testRestoresRepo.latestFinished(db.id) ?? null,
+        checkdb_offered: checkdbOffered(db),
+        ...testRestores.statusOf(db.id),
+    };
+}
 
 function mustGet(id) {
     const db = databases.get(id);
@@ -76,6 +93,7 @@ function summary(db) {
         schedules: schedules.list(db.id),
         foreignLogBackups: foreign.unacknowledged(db.id),
         busy: holders(db.id),
+        test_restore: testRestoreSummary(db),
         // own: this database's values (null = the global default); effective: what retention uses.
         retention: {
             own: { full: db.retention_full_days ?? null, diff: db.retention_diff_days ?? null, log: db.retention_log_days ?? null },
@@ -162,6 +180,28 @@ export function databaseRoutes(router) {
         events.add('info', 'schedule', `${type} schedule of ${dbLabel(db)} changed`, { databaseId: db.id, data: v, actor: actorOf(ctx) });
         publish('database.changed', { databaseId: db.id });
         return s;
+    });
+
+    // Test restores: { enabled, kind, at_time, weekday, every_days, start_date, server_id, checkdb }.
+    router.put('/api/databases/:id/test-restore', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const saved = testRestores.saveSchedule(db.id, ctx.body || {}, { actor: actorOf(ctx) });
+        evaluateSoon(); // switched off: its alert no longer applies
+        return saved;
+    });
+
+    // "Test now": starts as soon as its server is free.
+    router.post('/api/databases/:id/test-restore/run', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const status = testRestores.runNow(db.id, { actor: actorOf(ctx) });
+        ctx.status = 202;
+        return status;
+    });
+
+    router.get('/api/databases/:id/test-restores', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const limit = Math.min(Math.max(1, Number(ctx.query.limit) || 50), 500);
+        return testRestoresRepo.list(db.id, { limit });
     });
 
     // With each database's newest backups from msdb (any tool took them); backups_checked_at null: not read yet.

@@ -373,7 +373,8 @@ fieldset.plain { display: grid; gap: 0.75rem; margin: 0; padding: 0; border: 0; 
 fieldset.choices legend { font-weight: 600; font-size: 0.9rem; padding-inline: 0.25rem; }
 .status-text { min-block-size: 1.25rem; font-size: 0.9rem; }
 .small { font-size: 0.8rem; }
-input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="datetime-local"], select, textarea {
+.pre-line { white-space: pre-line; } /* text that keeps its own line breaks (CHECKDB messages) */
+input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="date"], input[type="datetime-local"], select, textarea {
     font: inherit;
     padding: 0.45rem 0.6rem;
     border-radius: var(--radius);
