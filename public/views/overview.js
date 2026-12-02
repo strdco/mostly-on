@@ -20,6 +20,17 @@ const STATE_TEXT = {
     EMERGENCY: 'emergency mode (EMERGENCY)',
 };
 
+/**
+ * A server's CU (and GDR), coloured by how up to date it is: red when its CU has a newer GDR,
+ * amber when a newer CU exists, green when it is the latest. Null when unknown (patch from /api/servers).
+ * withYear: '2025 CU11', where the version is not shown next to it. withBuild: the full version in the tooltip.
+ */
+export function patchBadge(s, { withYear = false, withBuild = false } = {}) {
+    const p = s?.patch;
+    if (!p) return null;
+    return tipBadge(withYear ? `${p.year} ${p.label}` : p.label, p.color, withBuild ? `${s.product_version}: ${p.tip}` : p.tip);
+}
+
 /** Plain-language state of one copy of a database, coloured by whether it is what its role needs. */
 export function stateText(live, role) {
     if (!live) return 'not found';
@@ -607,7 +618,7 @@ export function overviewView() {
         );
     }
 
-    /** A server's name (a link to its page), and why it needs attention, if it does. */
+    /** A server's name (a link to its page), its patch level, and why it needs attention, if it does. */
     function groupHeader(g) {
         if (g.id == null) return h('span.group-name', 'No primary');
         const s = g.server;
@@ -632,7 +643,8 @@ export function overviewView() {
                       ' Change it on the server page.',
               )
             : null;
-        return [name, problem ? [' ', problem] : null, disk ? [' ', disk] : null, auto ? [' ', auto] : null];
+        const patch = patchBadge(s, { withYear: true });
+        return [name, patch ? [' ', patch] : null, problem ? [' ', problem] : null, disk ? [' ', disk] : null, auto ? [' ', auto] : null];
     }
 
     /**

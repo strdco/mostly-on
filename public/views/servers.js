@@ -1,6 +1,6 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
-import { stateText, stateBadge, chainBadge } from './overview.js';
+import { stateText, stateBadge, chainBadge, patchBadge } from './overview.js';
 import { spaceLevel, spaceText, spaceShort, SPACE_RULE } from './space.js';
 import { historyPanel } from './activity.js';
 
@@ -21,6 +21,16 @@ export function platformOf(host) {
         short: host.container ? `${host.platform} container` : host.platform,
         long: host.container ? `${os}, in a container (Docker, Kubernetes or similar)` : host.container === false ? `${os}, not in a container` : os,
     };
+}
+
+/**
+ * The Servers list's version, short: '2025' and the CU chip, with the full version in its tooltip,
+ * or '2025 17.0.5065.9' while the chip is unknown.
+ */
+function versionCell(s) {
+    if (!s.product_version) return '–';
+    const year = (s.health?.info?.versionName || '').replace(/^SQL Server /, '');
+    return s.patch ? [`${s.patch.year} `, patchBadge(s, { withBuild: true })] : `${year} ${s.product_version}`.trim();
 }
 
 /** platformOf() as a neutral tag with the details in its tooltip. */
@@ -175,7 +185,7 @@ export function serversView() {
                     { label: 'Server', header: true, cell: (s) => h('a', { href: `#/servers/${s.id}` }, s.name) },
                     { label: 'Address', cell: (s) => h('span.mono', serverAddress(s)) },
                     { label: 'Status', cell: (s) => [healthBadge(s), s.health?.setup && !s.health.setup.ready ? [' ', setupBadge(s.health.setup)] : null] },
-                    { label: 'Version', cell: (s) => (s.product_version ? `${s.health?.info?.versionName || ''} ${s.product_version}`.trim() : '–') },
+                    { label: 'Version', cell: versionCell },
                     { label: 'Edition', cell: (s) => s.edition || '–' },
                     { label: 'Platform', cell: (s) => platformTag(s.health?.info?.host) },
                     // User databases; master, model and msdb are on every server.

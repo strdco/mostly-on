@@ -15,6 +15,17 @@ export function majorOf(productVersion) {
     return Number.isFinite(n) ? n : null;
 }
 
+/** '2022' for 16: the release year of a major version, or null. */
+export function yearOf(major) {
+    return NAMES[major] ?? null;
+}
+
+/** 16 for '2022': the major version of a release year, or null. */
+export function majorOfYear(year) {
+    const hit = Object.entries(NAMES).find(([, y]) => y === String(year));
+    return hit ? Number(hit[0]) : null;
+}
+
 export function versionName(major) {
     return NAMES[major] ? `SQL Server ${NAMES[major]}` : `SQL Server ${major}.x`;
 }
