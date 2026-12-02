@@ -18,7 +18,7 @@ const CARDS = [
         title: 'Notifications and alerts',
         top: 'channels', // the Pushover status and test button go first
         saved: 'Alert settings',
-        intro: ['Sent once when a problem starts, as reminders while it lasts, and once when it is resolved. ', h('a', { href: '#/alerts' }, 'See current alerts'), '.'],
+        intro: ['Sent once when a problem starts, as reminders while it lasts, and once when it is resolved. ', h('a', { href: '#/activity' }, 'See current alerts in Activity'), '.'],
         fields: [
             { key: 'alerts.lag_threshold_minutes', label: 'Alert when a secondary is late by', unit: 'minutes', min: 1, hint: 'On top of each database’s log backup interval: with logs every 15 minutes and 10 here, it alerts after 25 minutes. Amber at half of it.' },
             { key: 'alerts.reminder_hours', label: 'Remind every', unit: 'hours', min: 0, step: 'any', hint: '0 = no reminders.' },

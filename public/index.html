@@ -23,14 +23,13 @@
             <nav class="site-nav" aria-label="Main">
                 <!-- Narrow: the list is a popover opened by this button. Wide: app.js removes
                      the popover attribute and the list sits inline. -->
-                <button class="menu-button" type="button" popovertarget="site-menu" aria-controls="site-menu">Menu</button>
+                <button class="menu-button" type="button" popovertarget="site-menu" aria-controls="site-menu">Menu<span class="nav-count" hidden></span></button>
                 <ul id="site-menu" class="site-menu" popover="auto">
                     <li><a href="#/">Overview</a></li>
                     <li><a href="#/servers">Servers</a></li>
                     <li><a href="#/jobs">Jobs</a></li>
-                    <li><a href="#/alerts">Alerts</a></li>
-                    <li><a href="#/operations">Operations</a></li>
-                    <li><a href="#/events">Events</a></li>
+                    <!-- app.js fills the count of active alerts (hidden at 0). -->
+                    <li><a href="#/activity">Activity<span class="nav-count" hidden></span></a></li>
                     <li><a href="#/users">Users</a></li>
                     <li><a href="#/settings">Settings</a></li>
                 </ul>

@@ -43,7 +43,7 @@ export function removeBlocker(id) {
     if (op) {
         return op.status === 'running' || op.status === 'queued'
             ? `Operation #${op.id} involving it is still running; wait until it has finished.`
-            : `Operation #${op.id} involving it stopped before it finished. Resume it or mark it resolved first (Operations page).`;
+            : `Operation #${op.id} involving it stopped before it finished. Resume it or mark it resolved first (Activity page).`;
     }
     return null;
 }

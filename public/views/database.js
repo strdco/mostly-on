@@ -2,7 +2,7 @@ import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, formatB
 import { get, post, put } from '../api.js';
 import { stateTipBadge, stateText, chainBadge, lagTipBadge, formatDuration, restoreTime, busyText, busyNow, backupOnlyTag, typeNotApplicable, lastBackupBadge, lastTestCell } from './overview.js';
 import { operationsTable } from './operations.js';
-import { eventsTable } from './events.js';
+import { historyPanel } from './activity.js';
 import { scheduleDialog, describeSchedule, scheduleFields, WEEKDAYS } from './schedule.js';
 import { retentionProblem } from './retention.js';
 import { lagLimits, delayText, restoresPaused } from './lag.js';
@@ -914,6 +914,8 @@ export function databaseView(id) {
     let root;
     let timer;
     let moreOpen = false; // "Show more…" stays as the user left it across live re-renders
+    // Made once: it keeps its "Show" choice and the pages it loaded across re-renders, and follows live updates itself.
+    const history = historyPanel({ view: { databaseId: id }, pageSize: 20 });
 
     async function backupNow(type) {
         try {
@@ -997,10 +999,9 @@ export function databaseView(id) {
     }
 
     async function load() {
-        const [db, files, evts, restoreRows, settings, servers, testRuns] = await Promise.all([
+        const [db, files, restoreRows, settings, servers, testRuns] = await Promise.all([
             get(`/api/databases/${id}`),
             get(`/api/databases/${id}/backups?limit=100`),
-            get(`/api/events?database_id=${id}&limit=50`),
             get(`/api/databases/${id}/restores?limit=50`),
             get('/api/settings'),
             get('/api/servers'),
@@ -1011,7 +1012,7 @@ export function databaseView(id) {
         const stopped = db.replicas.filter((r) => r.role !== 'diverged' && (['broken', 'needs_reseed'].includes(r.chain_state) || (r.chain_state === 'seeding' && r.chain_reason)));
         const diverged = db.replicas.filter((r) => r.role === 'diverged');
         const unacked = db.foreignBackups.filter((f) => !f.acknowledged_at);
-        const stuckOps = db.operations.filter((o) => o.resumable || o.resolvable);
+        const stuckOps = db.stuck_operations;
         // Native append() would render null as the text "null"; h() skips it.
         clear(root).append(
             ...[
@@ -1240,7 +1241,7 @@ export function databaseView(id) {
                 h(
                     'summary',
                     h('span.more-label', moreOpen ? 'Show less' : 'Show more…'),
-                    h('span.small.muted', db.backup_only ? ' Backup and test restore history, operations, events' : ' Backup, restore and test restore history, operations, events'),
+                    h('span.small.muted', db.backup_only ? ' Backup and test restore history, activity' : ' Backup, restore and test restore history, activity'),
                 ),
                 h('h2', 'Backup history'),
                 dataTable({
@@ -1305,10 +1306,8 @@ export function databaseView(id) {
                         { label: 'Operation', cell: (x) => (x.operation_id ? `#${x.operation_id}` : '–') },
                     ],
                 }),
-                h('h2', 'Operations'),
-                operationsTable(db.operations, 'Recent operations (excluding routine scheduled backups, job runs and test restores)', 10),
-                h('h2', 'Events'),
-                eventsTable(evts, 'Recent events', 10),
+                h('h2', 'Activity'),
+                history.el,
             ),
             ].filter((x) => x !== null),
         );
@@ -1318,9 +1317,10 @@ export function databaseView(id) {
         async render(el) {
             root = h('div');
             el.append(root);
-            await load();
+            await Promise.all([load(), history.load()]);
         },
         onEvent(evt) {
+            history.onEvent(evt);
             const p = evt.payload || {};
             const relevant =
                 (['database.changed', 'replica.changed', 'restore.finished', 'backup.started', 'backup.finished', 'backup.failed', 'foreign.detected'].includes(evt.type) && p.databaseId === id) ||

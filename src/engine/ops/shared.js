@@ -49,7 +49,7 @@ const ROLE_CHANGING = ['planned_failover', 'forced_failover', 'pitr_rollback'];
 
 /** Guidance of the lock step of a failover or rollback (it also runs assertStillApplies). */
 export const LOCK_GUIDANCE =
-    'Either something kept the database busy for 30 minutes (a long backup, or a secondary being added?): check Operations, then resume. ' +
+    'Either something kept the database busy for 30 minutes (a long backup, or a secondary being added?): check Activity, then resume. ' +
     'Or the roles of the database changed since this operation started: the error says how. Then mark this operation resolved, and start a new one if it is still needed.';
 
 /**
@@ -100,7 +100,7 @@ export function restoreDelayChangeBlocker(db, rep) {
     const open = opsRepo
         .list({ databaseId: db.id, status: ['queued', 'running', 'failed', 'interrupted'], limit: 1000 })
         .find((o) => FAILOVERS.includes(o.type) && o.server_id === rep.server_id);
-    if (open) return `Failover #${open.id} to ${rep.server_name} has not finished. Resume it or mark it resolved (Operations page) first.`;
+    if (open) return `Failover #${open.id} to ${rep.server_name} has not finished. Resume it or mark it resolved (Activity page) first.`;
     return null;
 }
 

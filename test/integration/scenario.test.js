@@ -213,6 +213,20 @@ test('3. fail back to sql1, as another user: the audit trail and both error logs
     assert.equal(op.created_by, 'alice');
     const opEvents = await api.get(`/api/events?operation_id=${op.id}&limit=50`);
     assert.ok(opEvents.length && opEvents.every((e) => e.actor === 'alice'), 'every event of her failover names her');
+    // Activity: her failover is one item, with its events inside it and none of them loose; and she is in the audit trail.
+    for (const show of ['important', 'everything']) {
+        const { items } = await api.get(`/api/activity?database_id=${dbId}&show=${show}&limit=200`);
+        const mine = items.filter((i) => i.type === 'operation' && i.operation.id === op.id);
+        assert.equal(mine.length, 1, `the failover is one item (${show})`);
+        assert.deepEqual(
+            mine[0].operation.events.map((e) => e.id).sort((a, b) => a - b),
+            opEvents.map((e) => e.id).sort((a, b) => a - b),
+            `its events are inside it (${show})`,
+        );
+        assert.ok(!items.some((i) => i.type === 'event' && i.event.operation_id === op.id), `none of its events is loose (${show})`);
+    }
+    const people = await api.get('/api/activity?show=people&limit=200');
+    assert.ok(people.items.some((i) => i.type === 'operation' && i.operation.id === op.id && i.operation.created_by === 'alice'), "her failover is in what people did");
     for (const server of ['sql1', 'sql2']) {
         await waitFor(`the failover in the error log of ${server}`, async () => {
             const lines = await errorLogLines(server);

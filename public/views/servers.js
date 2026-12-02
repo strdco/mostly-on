@@ -2,6 +2,7 @@ import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, to
 import { get, post, put, del } from '../api.js';
 import { stateText, stateBadge, chainBadge } from './overview.js';
 import { spaceLevel, spaceText, spaceShort, SPACE_RULE } from './space.js';
+import { historyPanel } from './activity.js';
 
 /** host:port, or host\INSTANCE for a named instance. */
 export function serverAddress(s) {
@@ -583,6 +584,8 @@ function autoManageSection(s, servers, dropAfter, reload) {
 export function serverDetailView(id) {
     let root;
     let timer;
+    // Made once: it keeps its "Show" choice and the pages it loaded across re-renders, and follows live updates itself.
+    const history = historyPanel({ view: { serverId: id }, pageSize: 20 });
     async function load() {
         const [s, roles, info, servers, settings] = await Promise.all([
             get(`/api/servers/${id}`),
@@ -602,6 +605,8 @@ export function serverDetailView(id) {
                     '. Mostly-On no longer connects to it; the backup files it wrote stay usable until retention removes them. ' +
                         'To use it again, register a server under the same name (Servers page).',
                 ),
+                h('h2', 'Activity'),
+                history.el,
             );
             return;
         }
@@ -664,15 +669,18 @@ export function serverDetailView(id) {
             h('h2', 'Databases on this server'),
             serverDatabasesTable(roles, hh),
             hh && !hh.ok ? h('p.muted', 'The server is unreachable, so only the databases Mostly-On manages are listed.') : null,
+            h('h2', 'Activity'),
+            history.el,
         ].filter((x) => x !== null));
     }
     return {
         async render(el) {
             root = h('div');
             el.append(root);
-            await load();
+            await Promise.all([load(), history.load()]);
         },
         onEvent(evt) {
+            history.onEvent(evt);
             if (evt.type !== 'server.health' || evt.payload.serverId !== id) return;
             clearTimeout(timer);
             timer = setTimeout(load, 300);

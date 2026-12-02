@@ -17,7 +17,7 @@ import { validateSchedule } from '../../engine/schedule-math.js';
 import { holders } from '../../engine/locks.js';
 import { lagOf } from '../../engine/restore-loop.js';
 import { restoringNow } from '../../engine/restore.js';
-import { canResume, canResolve } from '../../engine/ops/index.js';
+import { withNames } from './operations.js';
 import { evaluateSoon } from '../../notify/alerts.js';
 import { syncFromHealth, unmanagedBackups } from '../../engine/discovery.js';
 import { manageDatabase } from '../../engine/manage.js';
@@ -110,7 +110,12 @@ export function databaseRoutes(router) {
         return {
             ...summary(db),
             foreignBackups: foreign.list(db.id),
-            operations: ops.list({ databaseId: db.id, limit: 20 }).map((op) => ({ ...op, database_name: dbLabel(db), resumable: canResume(op), resolvable: canResolve(op) })),
+            operations: ops.list({ databaseId: db.id, limit: 20 }).map((op) => withNames(op)),
+            // Operations that wait for a person (Resume or Mark resolved), however many newer ones there are.
+            stuck_operations: ops
+                .stuck(db.id)
+                .map((op) => withNames(op))
+                .filter((op) => op.resumable || op.resolvable),
         };
     });
 

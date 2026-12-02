@@ -1,6 +1,5 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip, formatTime, menuButton } from '../dom.js';
 import { get, post } from '../api.js';
-import { activeAlertsCallout } from './alerts.js';
 import { stopManagingBlocker, stopManagingDialog } from './database.js';
 import { lagLimits, delayText, restoresPaused } from './lag.js';
 import { describeSchedule } from './schedule.js';
@@ -52,7 +51,7 @@ export function stateHelp(live, role, delayMinutes = 0) {
             if (role === 'diverged') return 'Online and writable: applications may be writing to this old copy instead of the primary (split brain). Take it offline or reinitialize it.';
             return 'Online and writable, so it no longer receives log backups from the primary. A secondary should be receiving (RESTORING). Reinitialize it.';
         case 'RESTORING':
-            if (role === 'primary') return 'Not online: applications cannot use the database. A failover or restore may have stopped halfway; check Operations.';
+            if (role === 'primary') return 'Not online: applications cannot use the database. A failover or restore may have stopped halfway; check Activity.';
             if (role === 'diverged') return 'Restoring and not in use. Reinitialize it to make it a secondary again.';
             if (kept) return `Receiving: SQL Server restores the primary's log backups into this copy. Nobody can query it.${kept}`;
             return 'Receiving: SQL Server restores the primary\'s log backups into this copy. Nobody can query it; it is ready to take over in a failover. This is how a secondary should be.';
@@ -98,6 +97,23 @@ export function formatDuration(seconds) {
     if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
     if (seconds < 86400) return `${(seconds / 3600).toFixed(1)}h`;
     return `${(seconds / 86400).toFixed(1)}d`;
+}
+
+/** The active alerts at the top of the Overview, in short (Activity has the details and the actions), or nothing. */
+function activeAlertsCallout(alerts) {
+    const active = alerts.filter((a) => a.status === 'active');
+    if (!active.length) return null;
+    const errors = active.some((a) => a.severity === 'error');
+    const since = (iso) => formatDuration(Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000)));
+    return h(
+        errors ? 'div.callout.err' : 'div.callout.warn',
+        h('strong', `${active.length} active alert${active.length === 1 ? '' : 's'}. `),
+        h('a', { href: '#/activity' }, 'See them in Activity'),
+        h(
+            'ul',
+            active.map((a) => h('li', badge(a.severity === 'error' ? 'error' : 'warning', a.severity === 'error' ? 'err' : 'warn'), ' ', a.message, ' ', h('span.muted', `(for ${since(a.first_seen_at)})`))),
+        ),
+    );
 }
 
 /** What is running on a database, in words (the API reports internal lock names). */

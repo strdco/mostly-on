@@ -250,15 +250,20 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
 
   ![With log backups every 15 minutes, a secondary is normally up to 15 minutes old. With an alert threshold of 10 minutes, Mostly-On alerts once it is more than 25 minutes old](docs/images/alert-threshold.png)
 
-  Alert state survives restarts, so nothing is sent twice.
+  Alert state survives restarts, so nothing is sent twice. Active alerts are listed under **Problems now** on the [Activity](#activity) page, with what to do, and the **Activity** tab shows how many there are, red when any is an error.
 - **Databases Mostly-On does not manage.** The **Not managed** list on the Overview checks their backups in SQL Server's own backup history (msdb), whichever tool took them: **never backed up** (red) when there is none at all, **no backups** when there is no FULL or DIFF from the last 8 days, and **no log backups** for a database in FULL recovery without a log backup in 25 hours (its log file keeps growing). A read-only database needs only one backup.
   - Some databases need no backups: a test, scratch or staging copy you can recreate, or a read-only archive backed up years ago, before it was made read-only, whose backup history has since been cleaned up. Choose **Does not need backup** in the database's **⋯** menu. This will remove the red warning chip next to the database name.
   - The **no log backups** warning stays: switch such a database to SIMPLE recovery instead.
   - A read-only database marked this way is warned about again if it becomes writable, and managing a database removes its mark.
 - **Disk space.** Mostly-On watches the free space on the backup share (as the controller sees it) and on each server's data and log volumes (`sys.dm_os_volume_stats`). It turns amber below 10 GB or 10% free, whichever is larger, and red below 2 GB or 5%; on a small volume, at half and a quarter at most. Both raise an alert. On the Overview, a database with files on a low volume shows a **disk space** chip, and so does its server; the server's page lists every volume.
-- **Crash safety.** Every multi-step job (failovers, adding or reinitializing a secondary) is recorded step by step. After a restart, an interrupted job is never continued on its own: the **Operations** page shows exactly where it stopped, what to check, and offers **Resume** or **Mark resolved**.
+- **Crash safety.** Every multi-step job (failovers, adding or reinitializing a secondary) is recorded step by step. After a restart, an interrupted job is never continued on its own: **Problems now** on the Activity page shows exactly where it stopped, what to check, and offers **Resume** or **Mark resolved**.
 
-  ![The Operations page with an interrupted "Add secondary" job: steps 1 and 2 done, step 3 (restore the FULL backup on sql3) interrupted at 11 percent, steps 4 and 5 pending, and the buttons Resume and Mark resolved](docs/images/operations-interrupted.png)
+  ![Problems now on the Activity page with an interrupted Reinitialize of ActivityDemo: the safety backup skipped (not requested), the FULL backup and the preparation of sql2 done, the restore of the FULL on sql2 interrupted at 10 percent, two steps pending, and the buttons Resume and Mark resolved](docs/images/activity-interrupted.png)
+- <a id="activity"></a>**Activity.** One page for what is wrong, what is running, and what happened:
+  - **Problems now**: the active alerts, with what to do. A job that stopped halfway shows its steps here, with **Resume** and **Mark resolved**.
+  - **Running now**: jobs under way, step by step. Scheduled backups take seconds and are left out.
+  - **History**: one timeline, grouped by day. A failover is one line; open it to see its steps and what it wrote. **Show: Important** (the default) leaves out routine work: scheduled backups, clean-ups, restarts and sign-ins. A backup that keeps failing still shows, as an alert. **Everything** shows it all, and **What people did** is the audit trail.
+  - Each database's and server's page has the same timeline for that database or server.
 
 ## Automatic management
 
@@ -297,7 +302,7 @@ Use this when the primary is up. The box is ticked by default if it was reachabl
 7. Swaps the roles: the target is the new primary; the old primary is now its secondary.
 8. Takes the first log backup on the new primary.
 
-If a step fails, the job stops there and the Operations page says what state each server is in, with the exact SQL to run if you want to go back.
+If a step fails, the job stops there and the Activity page says what state each server is in, with the exact SQL to run if you want to go back.
 
 After a failover, the primary and secondary roles are reversed, and backups are now taken from the new primary replica.
 
@@ -313,7 +318,7 @@ Use this when the primary is down or damaged. Transactions committed on the old 
 6. Checks that the other secondaries can follow the new primary; those that cannot are marked for reinitializing.
 7. Takes the first log backup on the new primary.
 
-If the old primary comes back, use **Take offline** in case applications might still write to it, then **Reinitialize** it. A safety backup of the out-of-sync copy is kept first in the `DIVERGED/` folder, so no data is thrown away without a copy.
+If the old primary comes back, use **Take offline** in case applications might still write to it, then **Reinitialize** it. A safety backup of the out-of-sync copy is kept first in the `DIVERGED/` folder, so no data is thrown away without a copy. While SQL Server is still recovering that copy (just after a restart, say), Reinitialize waits for it. If the copy can't be backed up at all (it is damaged, for example), Reinitialize stops before replacing anything; start it again without the safety backup if you don't need one.
 
 ### Fail over databases from a server
 
@@ -376,10 +381,10 @@ If CHECKDB finds corruption, the backup is damaged, and most likely so is the da
 Mostly-On can function as a simple scheduler for T-SQL jobs. The **Jobs** page lists all the jobs and allows you to edit them.
 
 - **Jobs always run on the primary.** If you've failed over a database to its secondary, the job will run there next time it starts.
-- **One batch.** A job consists of a single T-SQL batch, just as if you ran it in SSMS. `GO` is not supported, because it's not T-SQL. Best practice is to put longer scripts in a stored procedures and call those. This is also smart from a permission perspective, as you only need to grant permissions to execute the procedure. The connection starts with the SET options that indexed views, indexes on computed columns, filtered indexes and xml methods need: `ANSI_NULLS`, `ANSI_PADDING`, `ANSI_WARNINGS`, `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL` and `QUOTED_IDENTIFIER` on, and `NUMERIC_ROUNDABORT` off. `XACT_ABORT` is off. Messages (`PRINT`, and `RAISERROR` below severity 11) show in the run's details on the **Operations** page.
+- **One batch.** A job consists of a single T-SQL batch, just as if you ran it in SSMS. `GO` is not supported, because it's not T-SQL. Best practice is to put longer scripts in a stored procedures and call those. This is also smart from a permission perspective, as you only need to grant permissions to execute the procedure. The connection starts with the SET options that indexed views, indexes on computed columns, filtered indexes and xml methods need: `ANSI_NULLS`, `ANSI_PADDING`, `ANSI_WARNINGS`, `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL` and `QUOTED_IDENTIFIER` on, and `NUMERIC_ROUNDABORT` off. `XACT_ABORT` is off. Messages (`PRINT`, and `RAISERROR` below severity 11) show in the run's details on the **Activity** page (open the run).
 - **Jobs run as Mostly-On's login.** For jobs that run in a database, the login needs a user and database permissions. For SQL logins, the user only matches the login on a secondary server if the login has the *same SID* there. Remember to create logins on secondaries with `CREATE LOGIN [mostly_on] WITH PASSWORD = '…', SID = 0x…;` to retain the SID.
 - **One run at a time.** If a run is still going when the next one is due, that next run one is skipped.
-- **Alerts.** Enable **Send a Pushover alert** to get an alert for every failed run. Every run is listed on the **Operations** page (successful scheduled runs only when you include them), and failures in **Events**.
+- **Alerts.** Enable **Send a Pushover alert** to get an alert for every failed run. Every run is listed on the **Activity** page: failed runs and runs someone started under **Show: Important**, successful scheduled runs under **Everything**.
 - **Times** of daily and weekly jobs are in the controller's time zone (`TZ`), same as with backup schedules.
 
 Jobs use connections of their own, and don't count toward a server's limit of concurrent backups and restores.
@@ -398,7 +403,7 @@ docker compose exec controller npm run reset-password -- <user>   # without a us
 
 **Who did what** is recorded in three places:
 
-- **Events page.** Tick **Only what people did** to see filter only human-initiated actions: failovers, rollbacks, secondaries added and removed, settings and schedules changed, sign-ins, user changes, and so on.
+- **Activity page.** Choose **Show: What people did** to see only what people did: failovers, rollbacks, secondaries added and removed, settings and schedules changed, sign-ins, user changes, and so on.
 - **The container's log** (stdout, JSON lines). Each event is one line, with an `actor` field when a user did it. Docker's log drivers, and tools such as Loki, Datadog, Splunk or Elastic, can collect logs from there.
 - **The SQL Server error log** of each server holds records of key actions: failovers, switch-overs, rollbacks and copies to a point in time, and a few others. The lines start with `Mostly-On:` and say who did it, for example `Mostly-On: Failover of Sales from SQL1 to SQL2 started (with a tail-log backup: no data loss) (by alice, operation #42)`. On Windows they also land in the Application event log, where monitoring tools can pick them up. This is a best-effort copy: a server that is down at that moment (like a failed server in a forced failover) doesn't get the line, and SQL Server recycles its error log at every restart (6 old files by default).
 
