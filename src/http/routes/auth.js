@@ -4,6 +4,7 @@ import { hashPassword, verifyPassword } from '../../crypto.js';
 import * as sessions from '../../store/repos/sessions.js';
 import * as users from '../../store/repos/users.js';
 import * as events from '../../store/repos/events.js';
+import { version } from '../../version.js';
 
 // Checked when the user name is unknown or disabled, so the answer takes as
 // long as for a real account. Made once, at the first such login.
@@ -13,9 +14,9 @@ async function dummy() {
     return dummyHash;
 }
 
-/** The answer for /api/auth/me and a login. */
+/** The answer for /api/auth/me and a login. The version only for someone signed in: not shown to anyone who can reach the sign-in page. */
 function me(session) {
-    return { user: session.username, csrfToken: session.csrfToken, mustChangePassword: !!session.mustChangePassword };
+    return { user: session.username, csrfToken: session.csrfToken, mustChangePassword: !!session.mustChangePassword, version };
 }
 
 export function authRoutes(router, { cfg }) {

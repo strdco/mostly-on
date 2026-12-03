@@ -99,6 +99,10 @@ body {
     background: var(--bg);
     color: var(--text);
     overflow-wrap: break-word; /* long file paths and LSNs must not push the page sideways */
+    /* The footer at the bottom of the window on a short page, below the content on a long one. */
+    display: flex;
+    flex-direction: column;
+    min-block-size: 100dvh;
 }
 
 /* Links: underlined on hover and focus. In running text the colour alone does
@@ -270,7 +274,18 @@ h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
     .site-menu a[aria-current="page"] { outline: 2px solid CanvasText; }
 }
 
-main { padding: var(--gap); max-inline-size: 1400px; margin-inline: auto; outline: none; }
+main { flex: 1 0 auto; inline-size: 100%; padding: var(--gap); max-inline-size: 1400px; margin-inline: auto; outline: none; }
+
+/* Who makes it, and the version: small and quiet. Underlined links: in running text the colour would not set them apart. */
+.site-footer {
+    padding: 1.5rem 1rem 1.25rem;
+    color: var(--muted);
+    font-size: 0.8rem;
+    text-align: center;
+    text-wrap: balance;
+}
+.site-footer a { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; }
+.site-footer a:hover { color: var(--text); }
 
 /* --- buttons and forms --------------------------------------------------- */
 button, .button {
