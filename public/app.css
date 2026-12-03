@@ -150,7 +150,7 @@ h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
     color: var(--text);
 }
 .brand:hover, .brand:focus-visible { text-decoration: none; color: var(--brand); }
-.brand-icon { display: block; inline-size: 1.75rem; block-size: 1.75rem; border-radius: 6px; }
+.brand-icon { display: block; block-size: 2.1rem; inline-size: auto; color: var(--brand); overflow: visible; }
 .topbar :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .site-nav { flex: 1 0 auto; display: flex; justify-content: flex-end; }
 .menu-button { anchor-name: --menu-button; }
