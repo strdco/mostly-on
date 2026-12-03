@@ -316,8 +316,9 @@ async function pass(dbId, serverId, w) {
 }
 
 /**
- * Lag of every secondary of a database (see chain.lag), plus loop state.
- * @returns {Map<number, object>} serverId -> { files, seconds, lastRestored, loop }
+ * Lag of every secondary of a database (see chain.lag), plus loop state. On a
+ * delayed secondary, next.due_at says when the next log may be restored.
+ * @returns {Map<number, object>} serverId -> { files, seconds, lastRestored, next, loop }
  */
 export function lagOf(dbId, replicas) {
     const out = new Map();
@@ -327,7 +328,9 @@ export function lagOf(dbId, replicas) {
     const lineage = forks.lineage(dbId);
     const now = new Date();
     for (const r of secondaries) {
-        out.set(r.server_id, { ...lag({ files, position: r.position_lsn, now, lineage }), loop: loopStatus(dbId, r.server_id) });
+        const l = lag({ files, position: r.position_lsn, now, lineage });
+        const dueAt = l.next ? logDueAt(l.next, r.restore_delay_minutes) : 0;
+        out.set(r.server_id, { ...l, next: l.next && { ...l.next, due_at: dueAt ? new Date(dueAt).toISOString() : null }, loop: loopStatus(dbId, r.server_id) });
     }
     return out;
 }

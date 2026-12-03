@@ -45,7 +45,7 @@ import { isBackupOnly, dbLabel, skippedTypes } from '../engine/backup-rules.js';
 import * as schedules from '../store/repos/schedules.js';
 import * as testRestores from '../store/repos/test-restores.js';
 import { backupsText } from '../engine/ops/test-restore.js';
-import { lagLimits } from '../../public/views/lag.js';
+import { lagLimits, delayedGap } from '../../public/views/lag.js';
 import { spaceLevel, spaceText } from '../../public/views/space.js';
 import * as diskSpace from '../engine/disk-space.js';
 import { engineConfig } from '../engine/context.js';
@@ -208,13 +208,19 @@ export function collectConditions() {
             const limits = lagLimits(logSchedule, thresholdMinutes, r.restore_delay_minutes);
             // Paused, or catching up after a pause or a lowered delay (restores_paused_until set): behind on purpose.
             if (primary && reachable.has(primary.server_id) && !r.restores_paused_until && l?.seconds != null && l.seconds > limits.alert) {
+                const gap = delayedGap(l, limits, r);
+                const secondsUntil = (iso) => Math.max(0, (Date.parse(iso) - Date.now()) / 1000);
                 add(ref(r, {
                     key: `lag:${db.id}:${r.server_id}`,
                     kind: 'lag',
                     severity: 'warn',
                     message:
                         `${db.name} on ${r.server_name} is ${formatDuration(l.seconds)} behind (${plural(l.files ?? 0, 'log')} not restored yet). ` +
-                        `Expected: at most ${limits.delayMinutes ? `its ${formatDuration(limits.delayMinutes * 60)} restore delay plus ` : ''}${formatDuration(limits.logMinutes * 60)} (one log backup interval) plus the ${formatDuration(thresholdMinutes * 60)} threshold.`,
+                        `Expected: at most ${limits.delayMinutes ? `${formatDuration(limits.delayMinutes * 60)}, plus ` : ''}${formatDuration(limits.logMinutes * 60)}.` +
+                        (gap
+                            ? ` No log backup of ${db.name} was taken for ${formatDuration((Date.parse(gap.takenAt) - Date.parse(gap.since)) / 1000)}. ` +
+                              `${r.server_name} will be restored once the most recent backup is ${formatDuration(limits.delayMinutes * 60)} old.`
+                            : ''),
                 }));
             }
             const [last] = restores.list({ databaseId: db.id, serverId: r.server_id, limit: 1 });

@@ -58,11 +58,9 @@ function clock(iso, { seconds = false } = {}) {
 
 // --- Problems now -----------------------------------------------------------
 
+/** Where the alert is: its database (or a failed operation's), else its server, by name as in History. */
 function goTo(a, op) {
-    const dbId = a.database_id ?? op?.database_id;
-    if (dbId) return h('a', { href: `#/databases/${dbId}` }, 'Open database');
-    if (a.server_id) return h('a', { href: `#/servers/${a.server_id}` }, 'Open server');
-    return '';
+    return where(!a.database_id && op?.database_id ? op : a);
 }
 
 /** What the person can do: alerts are never dismissed by hand, each clears once its cause is gone. */
@@ -122,7 +120,7 @@ async function problemsSection() {
                               h('div.small.muted', `for ${formatDuration(secondsSince(a.first_seen_at))}`, configured ? (a.last_notified_at ? ', notified' : ', not notified yet') : ''),
                           ],
                       },
-                      { label: 'Go to', cell: (a) => goTo(a, ops.get(a.key)) },
+                      { label: 'Where', cell: (a) => goTo(a, ops.get(a.key)) },
                       { label: 'What to do', cell: (a) => whatToDo(a, ops.get(a.key)) },
                   ],
               })

@@ -9,7 +9,7 @@ import { canResume, canResolve, resumeOperation, resolveOperation } from '../../
 const STATUSES = ['queued', 'running', 'succeeded', 'failed', 'interrupted', 'resolved', 'stopped'];
 
 /** Database and server names by id, looked up once per request. */
-function namer() {
+export function namer() {
     const dbs = new Map();
     const servers = new Map();
     return {

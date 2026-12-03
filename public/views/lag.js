@@ -34,6 +34,27 @@ export function lagLimits(logSchedule, thresholdMinutes, delayMinutes = 0) {
     };
 }
 
+/**
+ * Why a delayed secondary is further behind than its delay: no log backup was
+ * taken for a while (Mostly-On or the primary was stopped, say), so the next
+ * one holds all of that time, and it waits until it is as old as the delay.
+ * The copy stays where the gap began until then, and is back at its delay
+ * after, by itself. Null when that is not what is going on.
+ *   since   when the gap began (the last log backup restored here was taken)
+ *   takenAt when the next log backup was taken
+ *   dueAt   when it may be restored
+ */
+export function delayedGap(lag, limits, rep, now = Date.now()) {
+    if (!limits?.delayMinutes || rep?.restores_paused_until) return null;
+    const since = lag?.lastRestored?.backup_finish;
+    const takenAt = lag?.next?.backup_finish ?? lag?.next?.created_at;
+    const dueAt = lag?.next?.due_at;
+    if (!since || !takenAt || !dueAt || Date.parse(dueAt) <= now) return null;
+    // An ordinary log interval plus the threshold is no gap.
+    if (Date.parse(takenAt) - Date.parse(since) <= (limits.logMinutes + limits.thresholdMinutes) * 60_000) return null;
+    return { since, takenAt, dueAt };
+}
+
 /** A restore delay in words: "12 h", "90 min" becomes "1 h 30 min". */
 export function delayText(minutes) {
     if (minutes < 60) return `${minutes} min`;
