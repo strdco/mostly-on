@@ -288,7 +288,8 @@ function disconnectStream() {
 // The account menu in the top bar: who is signed in, Change password, Sign out.
 const account = document.getElementById('account');
 function renderAccount() {
-    const label = [h('span.visually-hidden', 'Signed in as '), state.user];
+    // The initial is decoration: the name after it is what is read out.
+    const label = [h('span.avatar', { 'aria-hidden': 'true' }, state.user.slice(0, 1).toUpperCase()), h('span.account-name', h('span.visually-hidden', 'Signed in as '), state.user)];
     account.replaceChildren(
         ...menuButton(
             label,
@@ -296,7 +297,7 @@ function renderAccount() {
                 { label: 'Change password', onSelect: () => changePasswordDialog(state.user) },
                 { label: 'Sign out', onSelect: signOut },
             ],
-            { className: '.link' },
+            { className: '.account-button' },
         ),
     );
 }
