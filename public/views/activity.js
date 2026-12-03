@@ -98,7 +98,7 @@ async function problemsSection() {
                   h('strong', 'Notifications are failing: '),
                   delivery.lastError,
                   delivery.nextAttemptAt ? [' Next attempt ', timeTag(delivery.nextAttemptAt), '. '] : ' ',
-                  h('a', { href: '#/settings' }, 'Settings'),
+                  h('a', { href: '#/settings/notifications' }, 'Settings'),
               )
             : null,
         active.length
@@ -127,7 +127,7 @@ async function problemsSection() {
                   ],
               })
             : h('p.muted', 'Nothing needs your attention right now.'),
-        active.length && !configured ? h('p.small.muted', "You aren't being notified of these: no notification channel is set up (", h('a', { href: '#/settings' }, 'Settings'), ').') : null,
+        active.length && !configured ? h('p.small.muted', "You aren't being notified of these: no notification channel is set up (", h('a', { href: '#/settings/notifications' }, 'Settings'), ').') : null,
     ].filter((x) => x !== null);
 }
 
@@ -149,7 +149,10 @@ async function runningSection() {
                 {
                     label: 'What',
                     header: true,
-                    cell: (o) => [opTitle(o, { links: false }), ' ', badge(o.status, STATUS_KIND[o.status]), o.current_step ? h('span.line.small.muted', `Now: ${o.steps.find((s) => s.name === o.current_step)?.label ?? o.current_step}`) : null],
+                    cell: (o) => {
+                        const text = [opTitle(o, { links: false }), ' ', badge(o.status, STATUS_KIND[o.status]), o.current_step ? h('span.line.small.muted', `Now: ${o.steps.find((s) => s.name === o.current_step)?.label ?? o.current_step}`) : null];
+                        return o.steps.length ? text : plain(text);
+                    },
                     detail: (o) => (o.steps.length ? stepList(o) : null),
                 },
                 { label: 'Where', cell: (o) => where(o) },
@@ -184,6 +187,13 @@ function eventText(e) {
     const b = levelBadge(e);
     return b ? [b, ' ', e.message] : e.message;
 }
+
+/**
+ * A row header's text in regular weight, for a row that neither expands nor
+ * reports a warning or error: those stay bold, so they stand out in the list.
+ */
+const plain = (content) => h('span.plain', content);
+const isWarnOrError = (e) => e.level === 'warn' || e.level === 'error' || (e.category === 'alert' && !e.message.startsWith('Alert resolved'));
 
 /** An operation's own events, inside its detail. */
 function eventList(events, op) {
@@ -249,16 +259,17 @@ export function activityTable(items, { caption, view = {}, empty = 'Nothing here
                 label: 'What',
                 header: true,
                 cell: (i) => {
-                    if (i.type === 'event') return eventText(i.event);
+                    if (i.type === 'event') return isWarnOrError(i.event) ? eventText(i.event) : plain(eventText(i.event));
                     const o = i.operation;
                     const duration = took(o);
-                    return [
+                    const text = [
                         opTitle(o, { links: false }),
                         ' ',
                         badge(o.status, STATUS_KIND[o.status]),
                         duration ? h('span.small.muted', ` ${duration}`) : null,
                         o.error && o.status !== 'succeeded' ? h(`span.line.small${o.status === 'stopped' ? '.muted' : '.error-text'}`, o.error) : null,
                     ];
+                    return opDetail(o) || STATUS_KIND[o.status] === 'err' ? text : plain(text);
                 },
                 detail: (i) => (i.type === 'operation' ? opDetail(i.operation) : null),
             },

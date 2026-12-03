@@ -26,7 +26,7 @@ const routes = [
     [/^\/servers\/(\d+)$/, (m) => serverDetailView(Number(m[1]))],
     [/^\/activity$/, () => activityView()],
     [/^\/jobs$/, () => jobsView()],
-    [/^\/settings$/, () => settingsView()],
+    [/^\/settings(?:\/([a-z]+))?$/, (m) => settingsView(m[1])],
     [/^\/users$/, () => usersView({ currentUser: () => state.user })],
 ];
 

@@ -41,6 +41,44 @@ export function clear(el) {
 }
 
 /**
+ * Tabs: a tablist, and one panel per tab with only the selected one shown.
+ * items: [{ id, label, panel }]. Arrow keys, Home and End move between the tabs
+ * (one Tab stop), and the selection follows. Hidden panels are hidden="until-found",
+ * so find in page still reaches them and selects their tab. onSelect(id) after
+ * every change of tab, not for the first one.
+ */
+export function tabs({ label, items, selected, onSelect = () => {} }) {
+    const prefix = `tab-${Math.random().toString(36).slice(2, 9)}`;
+    const buttons = items.map((t) => h('button', { type: 'button', role: 'tab', id: `${prefix}-${t.id}` }, t.label));
+    const panels = items.map((t, i) => h('div', { role: 'tabpanel', 'aria-labelledby': buttons[i].id }, t.panel));
+    const tablist = h('div.tablist', { role: 'tablist', 'aria-label': label }, buttons);
+    let current = -1;
+    const select = (index, { focus = false } = {}) => {
+        buttons.forEach((b, i) => {
+            b.setAttribute('aria-selected', String(i === index));
+            b.tabIndex = i === index ? 0 : -1;
+        });
+        panels.forEach((p, i) => (p.hidden = i === index ? false : 'until-found')); // plain hidden where until-found isn't supported
+        if (focus) buttons[index].focus();
+        if (current !== -1 && index !== current) onSelect(items[index].id);
+        current = index;
+    };
+    buttons.forEach((b, i) => b.addEventListener('click', () => select(i)));
+    panels.forEach((p, i) => p.addEventListener('beforematch', () => select(i)));
+    tablist.addEventListener('keydown', (e) => {
+        const i = buttons.indexOf(document.activeElement);
+        if (i === -1) return;
+        const step = tablist.matches(':dir(rtl)') ? -1 : 1;
+        const next = { ArrowRight: i + step, ArrowLeft: i - step, Home: 0, End: buttons.length - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        select((next + buttons.length) % buttons.length, { focus: true });
+    });
+    select(Math.max(0, items.findIndex((t) => t.id === selected)));
+    return h('div.tabs', tablist, panels);
+}
+
+/**
  * Responsive data table. columns: [{label, cell:(row)=>node|string, num?:bool, header?:bool, detail?:(row)=>node|null, className?:string}]
  * The first column with header:true is rendered as a row header (<th scope=row>).
  * className goes on every cell of the column, its heading too (for a fixed width, say).

@@ -151,7 +151,7 @@ export function collectConditions() {
             kind: 'disk_space',
             severity,
             message: `The backup share (${sh.path}) has ${spaceText(sh)}. When it is full, backups fail and log shipping stops: free up space, shorten retention (Settings), or make the share bigger.`,
-            link: `${link.base}/#/settings`,
+            link: `${link.base}/#/settings/backups`,
         });
     }
 
