@@ -13,7 +13,8 @@
     <span class="visually-hidden skip-link"><button type="button" id="skip-to-content">Skip to content</button></span>
     <header class="topbar" id="topbar" hidden>
         <div class="topbar-inner">
-            <a class="brand" href="#/">Mostly-On</a>
+            <a class="brand" href="#/"><!-- The app's glyph in the bar's lime (currentColor); the favicon is the tile. -->
+                <svg class="brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="80 44 352 418" aria-hidden="true" focusable="false"><defs><mask id="brand-db" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><path d="M176,74.00 A80,26 0 0 0 336,74.00 L336,86.00 A80,26 0 0 1 176,86.00 Z" fill="#000"/><path d="M176,142.67 A80,26 0 0 0 336,142.67 L336,154.67 A80,26 0 0 1 176,154.67 Z" fill="#000"/><path d="M176,211.33 A80,26 0 0 0 336,211.33 L336,223.33 A80,26 0 0 1 176,223.33 Z" fill="#000"/></mask><mask id="brand-rm" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><path d="M176,74 A80,26 0 0 1 336,74 L336,280 A80,26 0 0 1 176,280 Z M176,74 A80,26 0 1 1 336,74 A80,26 0 1 1 176,74 Z" fill="#000" stroke="#000" stroke-width="32" stroke-linejoin="round" fill-rule="nonzero"/></mask></defs><g mask="url(#brand-rm)"><path d="M374.20,193.65 A150,150 0 1 1 137.80,193.65" fill="none" stroke="currentColor" stroke-width="44" stroke-linecap="round"/></g><path d="M176,74 A80,26 0 0 1 336,74 L336,280 A80,26 0 0 1 176,280 Z M176,74 A80,26 0 1 1 336,74 A80,26 0 1 1 176,74 Z" fill="currentColor" fill-rule="nonzero" mask="url(#brand-db)"/></svg><span class="brand-name">Mostly-On</span></a>
             <!-- Live-update connection: Online, Reconnecting (under a minute without contact) or Offline. app.js sets data-state. -->
             <span class="live" id="live-indicator" data-state="connecting">
                 <span class="live-dot" aria-hidden="true"></span>
@@ -39,6 +40,12 @@
         </div>
     </header>
     <main id="app" tabindex="-1"></main>
+    <footer class="site-footer">
+        Mostly-On is an <a href="https://github.com/strdco/mostly-on" target="_blank" rel="noopener">open-source</a> project,
+        brought to you by your friends at <a href="https://strd.co/" target="_blank" rel="noopener">Structured Concepts</a>.
+        <!-- app.js fills the version once someone is signed in. -->
+        <span id="app-version" hidden></span>
+    </footer>
     <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 </body>
 </html>

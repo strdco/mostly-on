@@ -89,7 +89,14 @@ test('lag counts unrestored logs and ages the last restored backup', () => {
     assert.equal(l.seconds, 90);
     assert.equal(lag({ files: c.files, position: '400', now }).files, 0);
     assert.equal(lag({ files: c.files, position: '150', now }).lastRestored.type, 'FULL', 'right after seeding the FULL is the last restored backup');
-    assert.deepEqual(lag({ files: c.files, position: null }), { files: null, seconds: null, lastRestored: null });
+    assert.deepEqual(lag({ files: c.files, position: null }), { files: null, seconds: null, lastRestored: null, next: null });
+});
+
+test('lag names the next log to restore', () => {
+    const c = chain();
+    assert.equal(lag({ files: c.files, position: '200' }).next.id, c.l2.id);
+    assert.equal(lag({ files: [c.full, c.l3, c.l2, c.l1], position: '150' }).next.id, c.l1.id, 'by LSN, not by catalog order');
+    assert.equal(lag({ files: c.files, position: '400' }).next, null, 'caught up');
 });
 
 test('retention: a seeding secondary without a position does not block; with one it protects', () => {

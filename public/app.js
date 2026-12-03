@@ -26,7 +26,7 @@ const routes = [
     [/^\/servers\/(\d+)$/, (m) => serverDetailView(Number(m[1]))],
     [/^\/activity$/, () => activityView()],
     [/^\/jobs$/, () => jobsView()],
-    [/^\/settings$/, () => settingsView()],
+    [/^\/settings(?:\/([a-z]+))?$/, (m) => settingsView(m[1])],
     [/^\/users$/, () => usersView({ currentUser: () => state.user })],
 ];
 
@@ -285,10 +285,18 @@ function disconnectStream() {
     live.status = null; // signed out: the top bar is hidden, and the next sign-in starts at Connecting
 }
 
+// The footer's version: only while someone is signed in.
+const appVersion = document.getElementById('app-version');
+function showVersion(version) {
+    appVersion.textContent = version ? `Version ${version}` : '';
+    appVersion.hidden = !version;
+}
+
 // The account menu in the top bar: who is signed in, Change password, Sign out.
 const account = document.getElementById('account');
 function renderAccount() {
-    const label = [h('span.visually-hidden', 'Signed in as '), state.user];
+    // The initial is decoration: the name after it is what is read out.
+    const label = [h('span.avatar', { 'aria-hidden': 'true' }, state.user.slice(0, 1).toUpperCase()), h('span.account-name', h('span.visually-hidden', 'Signed in as '), state.user)];
     account.replaceChildren(
         ...menuButton(
             label,
@@ -296,7 +304,7 @@ function renderAccount() {
                 { label: 'Change password', onSelect: () => changePasswordDialog(state.user) },
                 { label: 'Sign out', onSelect: signOut },
             ],
-            { className: '.link' },
+            { className: '.account-button' },
         ),
     );
 }
@@ -306,6 +314,7 @@ function onLogin(me) {
     state.user = me.user;
     state.mustChangePassword = !!me.mustChangePassword;
     setCsrf(me.csrfToken);
+    showVersion(me.version);
     if (state.user !== wasUser) renderAccount();
     if (!state.mustChangePassword) {
         connectStream();
@@ -322,6 +331,7 @@ async function signOut() {
     }
     state.user = null;
     state.mustChangePassword = false;
+    showVersion(null);
     setCsrf(null);
     disconnectStream();
     render();
@@ -332,6 +342,7 @@ function sessionEnded() {
     if (!state.user) return;
     state.user = null;
     state.mustChangePassword = false;
+    showVersion(null);
     disconnectStream();
     toast('Your session has ended. Please sign in again.');
     render();

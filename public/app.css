@@ -99,6 +99,10 @@ body {
     background: var(--bg);
     color: var(--text);
     overflow-wrap: break-word; /* long file paths and LSNs must not push the page sideways */
+    /* The footer at the bottom of the window on a short page, below the content on a long one. */
+    display: flex;
+    flex-direction: column;
+    min-block-size: 100dvh;
 }
 
 /* Links: underlined on hover and focus. In running text the colour alone does
@@ -110,23 +114,44 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monosp
 h1 { font-size: 1.4rem; margin: 0 0 var(--gap); }
 h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
 .muted { color: var(--muted); }
-[hidden] { display: none !important; }
+[hidden]:not([hidden="until-found"]) { display: none !important; } /* until-found: hidden, but find in page still reaches it */
 
 /* --- top bar ---------------------------------------------------------- */
 /* One nav at every width. Collapsed (default, and without script): a Menu
    button opens the list as a popover. app.js adds .is-wide and removes the
-   popover attribute when the whole row fits, measured, not by breakpoint. */
+   popover attribute when the whole row fits, measured, not by breakpoint.
+
+   A dark band in both themes, in the icon's lime and black: color-scheme dark
+   gives everything in it (the live pill, the counts, its menus) the dark
+   variants of the colours, so they keep their contrast. Lime marks the current
+   page; it is at least 9:1 against the bar, and so is the bar's text on it. */
 .topbar {
-    padding: 0.6rem 1rem;
-    background: var(--surface);
-    border-block-end: 1px solid var(--border);
+    --brand: #c6da34;
+    --on-brand: #101216;
+    color-scheme: dark;
+    padding: 0.5rem 1rem;
+    background: #101216;
+    color: var(--text);
+    border-block-end: 3px solid var(--brand);
     position: sticky;
     inset-block-start: 0;
     z-index: 10;
 }
 .topbar-inner { display: flex; align-items: center; gap: 0.5rem 1rem; }
 .topbar-inner > * { flex-shrink: 0; white-space: nowrap; } /* keep the row's natural width measurable */
-.brand { font-weight: 700; text-decoration: none; color: var(--text); }
+.brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-size: 1.1rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    text-decoration: none;
+    color: var(--text);
+}
+.brand:hover, .brand:focus-visible { text-decoration: none; color: var(--brand); }
+.brand-icon { display: block; block-size: 2.1rem; inline-size: auto; color: var(--brand); overflow: visible; }
+.topbar :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .site-nav { flex: 1 0 auto; display: flex; justify-content: flex-end; }
 .menu-button { anchor-name: --menu-button; }
 .site-menu { list-style: none; margin: 0; padding: 0; }
@@ -149,19 +174,53 @@ h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
 }
 .site-menu a {
     display: block;
-    padding: 0.5rem 0.75rem;
-    border-radius: var(--radius);
+    padding: 0.5rem 0.85rem;
+    border-radius: 999px;
     text-decoration: none;
     color: var(--muted);
     white-space: nowrap;
 }
-.site-menu a:hover { background: var(--surface-2); color: var(--text); }
-/* Current page: weight and an underline bar, not colour alone. */
-.site-menu a[aria-current="page"] { color: var(--text); font-weight: 600; background: var(--surface-2); box-shadow: inset 0 -2px 0 var(--accent); }
+.site-menu a:hover { background: var(--surface-2); color: var(--text); text-decoration: none; }
+/* Current page: a lime pill with bold text, not colour alone (the fill and the weight). */
+.site-menu a[aria-current="page"] { background: var(--brand); color: var(--on-brand); font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+    .site-menu a, .account-button { transition: background-color 0.15s, color 0.15s; }
+}
 .topbar.is-wide .menu-button { display: none; }
 .topbar.is-wide .site-nav { justify-content: flex-start; }
 .topbar.is-wide .site-menu { display: flex; gap: 0.25rem; }
-.topbar.is-wide .site-menu a { padding: 0.35rem 0.6rem; }
+.topbar.is-wide .site-menu a { padding: 0.35rem 0.85rem; }
+/* The signed-in user: an initial in a lime ring, then the name. */
+.account-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.2rem 0.6rem 0.2rem 0.2rem;
+    min-block-size: auto;
+    border: none;
+    border-radius: 999px;
+    background: none;
+    color: var(--muted);
+}
+.account-button:hover, .account-button[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
+/* On a phone the row only fits with the icon and the initial: the names are hidden
+   from view but stay the link's and the button's names for screen readers. */
+@media (width < 36rem) {
+    .brand-name, .account-name { position: absolute; clip-path: inset(50%); overflow: hidden; inline-size: 1px; block-size: 1px; white-space: nowrap; }
+    .account-button { padding-inline-end: 0.2rem; }
+    .account-button .menu-caret { display: none; }
+}
+.avatar {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border: 2px solid var(--brand);
+    border-radius: 50%;
+    color: var(--text);
+    font-size: 0.8rem;
+    font-weight: 700;
+}
 /* The count of active alerts on the Activity link, and on the Menu button while
    the links are folded away. A number with a border, not colour alone; red when
    any alert is an error, amber otherwise (app.js sets data-severity). */
@@ -215,7 +274,18 @@ h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
     .site-menu a[aria-current="page"] { outline: 2px solid CanvasText; }
 }
 
-main { padding: var(--gap); max-inline-size: 1400px; margin-inline: auto; outline: none; }
+main { flex: 1 0 auto; inline-size: 100%; padding: var(--gap); max-inline-size: 1400px; margin-inline: auto; outline: none; }
+
+/* Who makes it, and the version: small and quiet. Underlined links: in running text the colour would not set them apart. */
+.site-footer {
+    padding: 1.5rem 1rem 1.25rem;
+    color: var(--muted);
+    font-size: 0.8rem;
+    text-align: center;
+    text-wrap: balance;
+}
+.site-footer a { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; }
+.site-footer a:hover { color: var(--text); }
 
 /* --- buttons and forms --------------------------------------------------- */
 button, .button {
@@ -503,6 +573,7 @@ table.data th, table.data td {
 }
 table.data thead th { font-size: 0.8rem; color: var(--muted); background: var(--surface); position: sticky; inset-block-start: 0; z-index: 1; }
 table.data tbody th { font-weight: 600; background: var(--surface); }
+table.data tbody th .plain { font-weight: 400; } /* a row header that needn't stand out (activity.js) */
 table.data tbody:last-child tr:last-child > * { border-block-end: none; }
 /* Row groups (dataTable groups): a heading row, and an optional show/hide row for more rows. */
 table.data tr.group-head > th { background: var(--surface-2); font-size: 0.95rem; padding-block: 0.4rem; }
@@ -823,6 +894,26 @@ details.more > summary { cursor: pointer; padding-block: 0.4rem; inline-size: fi
 details.more > summary .more-label { color: var(--accent); font-weight: 600; }
 details.more[open] > summary .more-label { color: var(--text); }
 details.more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+
+/* --- Tabs (dom.js tabs): one row, scrolling sideways if it ever runs out of room.
+   The selected tab is underlined, not only coloured; the underline is a border,
+   which forced colours keep. */
+.tablist { display: flex; overflow-x: auto; border-block-end: 1px solid var(--border); margin-block-end: 1rem; }
+.tablist > [role="tab"] {
+    flex: none;
+    position: relative;
+    min-block-size: 2.5rem;
+    padding: 0.5rem 0.9rem;
+    border: none;
+    border-radius: 0;
+    background: none;
+    color: var(--muted);
+    font-weight: 600;
+}
+.tablist > [role="tab"]:hover { color: var(--text); background: none; }
+.tablist > [aria-selected="true"] { color: var(--text); }
+.tablist > [aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; border-block-end: 3px solid var(--accent); }
+.tablist > [role="tab"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; } /* inside: the tablist clips */
 
 /* --- Settings: one card per group, side by side when there is room -------------- */
 .settings-grid {

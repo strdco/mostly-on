@@ -1,7 +1,8 @@
-// Settings: notifications and alert rules, monitoring intervals, retention,
-// default schedules and msdb history, each in its own card. Every card saves on
-// its own; the server validates everything before storing.
-import { h, clear, toast, timeTag } from '../dom.js';
+// Settings, in tabs (#/settings/<tab>): notifications and alert rules; default
+// schedules, retention and msdb history; monitoring intervals and connections.
+// Each in its own card, and every card saves on its own; the server validates
+// everything before storing.
+import { h, clear, toast, timeTag, tabs } from '../dom.js';
 import { get, post, put } from '../api.js';
 import { scheduleDialog, describeSchedule } from './schedule.js';
 import { retentionProblem } from './retention.js';
@@ -88,6 +89,13 @@ const CARDS = [
     },
 ];
 
+/** The tabs, and their cards in order ('schedules' is the Default schedules card). */
+const TABS = [
+    { id: 'notifications', label: 'Notifications', cards: ['alerts'] },
+    { id: 'backups', label: 'Backups', cards: ['schedules', 'retention', 'msdb'] },
+    { id: 'servers', label: 'Servers', cards: ['monitoring', 'load'] },
+];
+
 const DEFAULT_SCHEDULES = [
     ['FULL', 'schedule.default_full'],
     ['DIFF', 'schedule.default_diff'],
@@ -161,7 +169,8 @@ function settingsCard(card, values, extra = null) {
     return h('section.settings-card', { 'aria-labelledby': `h-${card.id}` }, h('h2', { id: `h-${card.id}` }, card.title), extra, card.intro ? h('p.muted.small', card.intro) : null, form);
 }
 
-export function settingsView() {
+/** tab: the tab to show first (from the address), or the first one. */
+export function settingsView(tab) {
     let channelBox;
     let schedulesBox;
 
@@ -257,29 +266,28 @@ export function settingsView() {
             channelBox = h('div.stack-tight');
             schedulesBox = h('div');
             const cards = Object.fromEntries(CARDS.map((c) => [c.id, settingsCard(c, values, c.top === 'channels' ? channelBox : null)]));
+            cards.schedules = h(
+                'section.settings-card',
+                { 'aria-labelledby': 'h-schedules' },
+                h('h2', { id: 'h-schedules' }, 'Default schedules'),
+                h(
+                    'p.muted.small',
+                    'Every database follows these, unless it has its own schedule (set on the database’s page). Times are the controller’s local time. ' +
+                        'DIFF backups are optional: they make restoring and reinitializing a secondary faster, at the cost of more backup files. ' +
+                        'Test restores are off until you turn them on for a database, on its page.',
+                ),
+                schedulesBox,
+            );
             el.append(
                 h('h1', 'Settings'),
                 h('p.muted', 'Each box saves on its own.'),
-                h(
-                    'div.settings-grid',
-                    cards.alerts,
-                    cards.monitoring,
-                    cards.load,
-                    cards.retention,
-                    h(
-                        'section.settings-card',
-                        { 'aria-labelledby': 'h-schedules' },
-                        h('h2', { id: 'h-schedules' }, 'Default schedules'),
-                        h(
-                            'p.muted.small',
-                            'Every database follows these, unless it has its own schedule (set on the database’s page). Times are the controller’s local time. ' +
-                                'DIFF backups are optional: they make restoring and reinitializing a secondary faster, at the cost of more backup files. ' +
-                                'Test restores are off until you turn them on for a database, on its page.',
-                        ),
-                        schedulesBox,
-                    ),
-                    cards.msdb,
-                ),
+                tabs({
+                    label: 'Settings',
+                    selected: tab,
+                    // The address follows the tab, without a history entry per tab.
+                    onSelect: (id) => history.replaceState(null, '', `#/settings/${id}`),
+                    items: TABS.map((t) => ({ id: t.id, label: t.label, panel: h('div.settings-grid', t.cards.map((c) => cards[c])) })),
+                }),
             );
             renderSchedules(values, use);
             await loadChannels();

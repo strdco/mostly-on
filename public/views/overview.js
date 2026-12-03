@@ -1,7 +1,7 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, timeTag, tooltip, formatTime, menuButton } from '../dom.js';
 import { get, post } from '../api.js';
 import { stopManagingBlocker, stopManagingDialog } from './database.js';
-import { lagLimits, delayText, restoresPaused } from './lag.js';
+import { lagLimits, delayText, restoresPaused, delayedGap } from './lag.js';
 import { describeSchedule } from './schedule.js';
 import { unmanagedHealth, unmanagedNotApplicable, backupsNotNeeded, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
 import { spaceLevel, spaceShort, SPACE_RULE } from './space.js';
@@ -233,7 +233,18 @@ export function lagTipBadge(lag, limits, rep = null) {
     );
     const n = lag.files;
     if (!n) parts.push('Every log backup taken so far has been restored here.');
-    else if (delay) parts.push(`${n} newer log backup${n === 1 ? ' is' : 's are'} waiting until ${n === 1 ? 'it is' : 'they are'} old enough.`);
+    else if (delay) {
+        parts.push(`${n} newer log backup${n === 1 ? ' is' : 's are'} waiting until ${n === 1 ? 'it is' : 'they are'} old enough.`);
+        const gap = delayedGap(lag, limits, rep);
+        if (gap) {
+            parts.push([
+                'No log backup was taken between ', timeTag(gap.since), ' and ', timeTag(gap.takenAt),
+                `. The secondary will be restored at `, timeTag(gap.dueAt), `.`,
+            ]);
+        } else if (lag.next?.due_at && !restoresPaused(rep)) {
+            parts.push(['The next one is restored at ', timeTag(lag.next.due_at), '.']);
+        }
+    }
     else parts.push(`${n} newer log backup${n === 1 ? ' is' : 's are'} waiting to be restored.`);
     if (rep?.restores_paused_until) {
         parts.push('No lag alert while its restores are paused or catching up.');

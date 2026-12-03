@@ -1142,7 +1142,7 @@ export function databaseView(id) {
                 ],
             }),
             h('h2', 'Schedules'),
-            h('p.muted', 'Backup schedules follow the ', h('a', { href: '#/settings' }, 'default schedules in Settings'), ', unless you edit them here. Test restores are off unless you turn them on.'),
+            h('p.muted', 'Backup schedules follow the ', h('a', { href: '#/settings/backups' }, 'default schedules in Settings'), ', unless you edit them here. Test restores are off unless you turn them on.'),
             dataTable({
                 caption: 'Backup schedules',
                 rows: [...db.schedules, { backup_type: 'TEST', test: true }],

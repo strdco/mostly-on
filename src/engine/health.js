@@ -13,6 +13,8 @@ const state = new Map(); // serverId -> { ok, checkedAt, error, info, databases,
 // Free space on the data and log volumes changes slowly, and the limits leave room, so a health
 // check reads it only this often (and right after Mostly-On starts or the server is reachable again).
 const VOLUMES_MS = 15 * 60_000;
+// How long to wait before a second look at helpers that were ready and now seem not to be (checkServer).
+const SETUP_RECHECK_MS = 10_000;
 let timer = null;
 let running = false;
 
@@ -46,7 +48,15 @@ export async function checkServer(serverId) {
     const checkedAt = new Date().toISOString();
     let result;
     try {
-        const [info, dbs, setup] = await Promise.all([inspect.serverInfo(serverId), inspect.databases(serverId), inspect.helperStatus(server)]);
+        const [info, dbs, firstSetup] = await Promise.all([inspect.serverInfo(serverId), inspect.databases(serverId), inspect.helperStatus(server)]);
+        let setup = firstSetup;
+        // Running the setup script again drops the helpers, creates them one by one and signs them
+        // only at the end: a check in that second or two finds them missing or unsigned. Ready
+        // helpers count as broken only if a second look, a little later, agrees.
+        if (prev?.setup?.ready && !setup.ready) {
+            await new Promise((r) => setTimeout(r, SETUP_RECHECK_MS));
+            setup = await inspect.helperStatus(server);
+        }
         const warnings = [];
         info.versionName = versionName(info.majorVersion);
         if (!isSupported(info.majorVersion)) {

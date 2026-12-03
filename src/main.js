@@ -5,9 +5,9 @@
 //   2. health-check every server, then reconcile the journal with reality
 //   3. start loops (health, schedules, restore loops, alerts, jobs)
 //   4. start the HTTP server
-import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.js';
+import { version } from './version.js';
 import { log, setLogLevel } from './log.js';
 import { openDb, closeDb, CatalogVersionError } from './store/db.js';
 import * as sessions from './store/repos/sessions.js';
@@ -71,7 +71,6 @@ sessions.purgeExpired();
 initPools(cfg.secretKeyBytes);
 setEngineConfig(cfg);
 events.setErrorLogWriter(P.writeErrorLogBestEffort);
-const { version } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8'));
 events.add('info', 'controller', `Controller ${version} starting`, { data: { version, node: process.version } });
 if (firstUser === 'created') events.add('info', 'user', `Created the first user, ${cfg.adminUser}, from ADMIN_USER and ADMIN_PASSWORD_HASH`);
 else if (cfg.adminPasswordHash) log.info('ADMIN_USER and ADMIN_PASSWORD_HASH are not used: users exist and are managed on the Users page.');

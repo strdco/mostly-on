@@ -121,10 +121,11 @@ export function nextLog({ files, position, forkGuid = null, lineage = null }) {
  *   files:        LOG backups with last_lsn > position (not yet restored)
  *   lastRestored: the catalog file ending at the position (LOG preferred),
  *                 i.e. the last backup the secondary has applied
+ *   next:         the first of those not restored yet (null if none)
  *   seconds:      now minus that file's backup_finish
  */
 export function lag({ files, position, now = new Date(), lineage = null }) {
-    if (!position) return { files: null, seconds: null, lastRestored: null };
+    if (!position) return { files: null, seconds: null, lastRestored: null, next: null };
     const logs = files.filter((f) => f.type === 'LOG' && f.last_lsn && f.file_status !== 'deleted' && onLineage(f, lineage));
     const pending = logs.filter((f) => L.gt(f.last_lsn, position) && L.lt(f.first_lsn, f.last_lsn));
     const rank = { LOG: 3, DIFF: 2, FULL: 1 };
@@ -132,11 +133,13 @@ export function lag({ files, position, now = new Date(), lineage = null }) {
         .filter((f) => rank[f.type] && f.last_lsn && L.eq(f.last_lsn, position))
         .sort((a, b) => rank[b.type] - rank[a.type] || (b.backup_finish || '').localeCompare(a.backup_finish || ''));
     const lastRestored = atPos[0] || null;
+    const next = pending.reduce((a, b) => (a && L.lt(a.first_lsn, b.first_lsn) ? a : b), null);
     const finish = lastRestored?.backup_finish ? new Date(lastRestored.backup_finish).getTime() : null;
     return {
         files: pending.length,
         seconds: finish === null ? null : Math.max(0, Math.round((now.getTime() - finish) / 1000)),
         lastRestored: lastRestored ? { id: lastRestored.id, type: lastRestored.type, backup_finish: lastRestored.backup_finish } : null,
+        next: next ? { id: next.id, backup_finish: next.backup_finish, created_at: next.created_at } : null,
     };
 }
 

@@ -3,7 +3,7 @@
 // the next log backup never turns amber or alerts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lagLimits, logIntervalMinutes } from '../../public/views/lag.js';
+import { lagLimits, logIntervalMinutes, delayedGap } from '../../public/views/lag.js';
 
 const every = (minutes) => ({ enabled: true, kind: 'interval', interval_minutes: minutes });
 
@@ -35,4 +35,20 @@ test('a secondary kept behind on purpose adds its restore delay to both limits',
     // About 12 h 5 min behind, which is normal for it: no colour, no alert.
     assert.ok((720 + 5) * 60 < l.warn);
     assert.deepEqual(lagLimits(every(5), 30, 0), lagLimits(every(5), 30), 'no delay: as before');
+});
+
+test('a delayed secondary after a gap in log backups: held where the gap began until the next log is old enough', () => {
+    // Logs every 5 minutes, 3 h delay. Nothing from 21:38 until 16:08 the next day (Mostly-On stopped).
+    const limits = lagLimits(every(5), 30, 180);
+    const lag = {
+        lastRestored: { backup_finish: '2026-12-02T21:38:12.000Z' },
+        next: { backup_finish: '2026-12-03T16:08:03.000Z', due_at: '2026-12-03T19:08:03.000Z' },
+    };
+    const now = Date.parse('2026-12-03T16:20:00.000Z');
+    assert.deepEqual(delayedGap(lag, limits, {}, now), { since: '2026-12-02T21:38:12.000Z', takenAt: '2026-12-03T16:08:03.000Z', dueAt: '2026-12-03T19:08:03.000Z' });
+    assert.equal(delayedGap(lag, limits, {}, Date.parse('2026-12-03T19:09:00.000Z')), null, 'due now: it is restored');
+    assert.equal(delayedGap(lag, limits, { restores_paused_until: '2026-12-03T20:00:00.000Z' }, now), null, 'paused: says so itself');
+    assert.equal(delayedGap(lag, lagLimits(every(5), 30, 0), {}, now), null, 'not delayed');
+    const normal = { ...lag, next: { backup_finish: '2026-12-02T21:43:12.000Z', due_at: '2026-12-03T00:43:12.000Z' } };
+    assert.equal(delayedGap(normal, limits, {}, Date.parse('2026-12-02T21:50:00.000Z')), null, 'one log interval apart: no gap');
 });

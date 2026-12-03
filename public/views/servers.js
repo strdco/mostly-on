@@ -677,11 +677,11 @@ export function serverDetailView(id) {
                 'section.panel',
                 h(
                     'p',
-                    h('span.muted', 'Mostly-On uses an unprivileged service login. Backups, restores and failovers run through signed helper procedures in master.'),
+                    h('span.muted', 'Backups, restores and failovers run through signed helper procedures in master.'),
                     ' ',
                     setupBadge(hh?.setup),
                 ),
-                hh?.setup?.login ? h('p.muted', `Mostly-On logs on using the SQL Server login "${hh.setup.login}".`) : null,
+                hh?.setup?.login ? h('p.muted', `Mostly-On uses an unprivileged service login. The configured login is "${hh.setup.login}".`) : null,
                 h('p', h(hh?.setup?.ready ? 'a.button' : 'a.button.primary', { href: `/api/servers/${id}/setup-script`, download: '' }, 'Download setup script')),
             ),
             h('h2', 'Disk space'),
