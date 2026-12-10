@@ -54,6 +54,14 @@ export function setupBadge(setup) {
     return tipBadge('out of date', 'err', `${why || 'The helper procedures on this server are older than the current version of Mostly-On.'} Mostly-On cannot manage this server. ${RUN_SETUP}`);
 }
 
+/** SHARE_ACCESS=sql: whether this SQL Server reaches the shared backup folder (its last health check). */
+function shareAccessBadge(hh) {
+    if (!hh?.ok) return badge('unknown while the server is unreachable');
+    if (!hh.share) return badge(hh.setup?.ready ? 'not checked yet' : 'unknown until the setup script is run');
+    if (hh.share.reachable === null) return badge(`not checked: ${hh.share.error}`, 'warn');
+    return hh.share.reachable ? badge(`reachable (${hh.share.root})`, 'ok') : badge(`not reachable (${hh.share.root})`, 'err');
+}
+
 export function healthBadge(s) {
     if (!s.enabled) return badge('disabled');
     if (!s.health) return badge('unknown');
@@ -62,7 +70,7 @@ export function healthBadge(s) {
 
 const NAME_CHARS = /[^A-Za-z0-9_.-]/g;
 
-function serverFields(s = {}, { backupRoot = '/backup', maxParallel = 2 } = {}) {
+function serverFields(s = {}, { backupRoot = '/backup', maxParallel = 2, shareAccess = 'filesystem' } = {}) {
     const isEdit = !!s.id;
     // The name ends up in backup file names, so only the characters that are safe there are accepted;
     // spaces become dashes as you type.
@@ -113,7 +121,10 @@ function serverFields(s = {}, { backupRoot = '/backup', maxParallel = 2 } = {}) 
                     h('input', { type: 'text', name: 'instance_name', value: s.instance_name || '', placeholder: 'e.g. SQLEXPRESS', maxlength: 16, spellcheck: 'false', autocapitalize: 'none' }),
                     'For a named instance. Mostly-On then finds its port through the SQL Server Browser service (UDP 1434), and the port above is ignored. Leave empty to connect to the port directly.',
                 ),
-                field(
+                // SHARE_ACCESS=sql: Mostly-On reaches the share through SQL Server and has no path of its own.
+                shareAccess === 'sql'
+                    ? null
+                    : field(
                     'Shared backup folder, as Mostly-On sees it (optional)',
                     h('input', { type: 'text', name: 'controller_backup_root', value: s.controller_backup_root || '', placeholder: backupRoot, spellcheck: 'false', autocapitalize: 'none' }),
                     `Leave empty to use ${backupRoot}. Only needed if this server’s share is mounted somewhere else in the Mostly-On container.`,
@@ -656,12 +667,14 @@ export function serverDetailView(id) {
                     h('dt', 'Platform'), h('dd', platformOf(hh?.info?.host)?.long ?? '–'),
                     h('dt', 'Edition'), h('dd', s.edition || '–'),
                     h('dt', 'Backup path (SQL Server)'), h('dd.mono', s.sql_backup_root),
-                    h('dt', 'Backup path (Mostly-On)'),
-                    h(
-                        'dd',
-                        h('span.mono', s.controller_backup_root || `${info.backupRoot ?? 'BACKUP_ROOT'} (default)`),
-                        s.share?.total ? [' ', spaceBadge(s.share, spaceText(s.share))] : null,
-                    ),
+                    h('dt', info.shareAccess === 'sql' ? 'Shared backup folder' : 'Backup path (Mostly-On)'),
+                    info.shareAccess === 'sql'
+                        ? h('dd', shareAccessBadge(hh))
+                        : h(
+                              'dd',
+                              h('span.mono', s.controller_backup_root || `${info.backupRoot ?? 'BACKUP_ROOT'} (default)`),
+                              s.share?.total ? [' ', spaceBadge(s.share, spaceText(s.share))] : null,
+                          ),
                     h('dt', 'Default data path'), h('dd.mono', s.default_data_path || '–'),
                     h('dt', 'Default log path'), h('dd.mono', s.default_log_path || '–'),
                     h('dt', 'Default backup path'), h('dd', defaultBackupPathCell(s)),
