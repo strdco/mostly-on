@@ -15,7 +15,7 @@ import * as serversRepo from '../store/repos/servers.js';
 import { log } from '../log.js';
 
 /** The helper procedure version this controller needs (helper_version() in the script). */
-export const HELPER_VERSION = 9;
+export const HELPER_VERSION = 10;
 
 // The helpers that back up or restore, and so count against a server's limit.
 // CHECKDB of a test copy counts too: it reads the whole copy, much like a FULL backup.
@@ -115,6 +115,28 @@ export const dropTestCopy = ({ db }) => call('drop_test_copy', { db: T.sysname(d
 export const headerOnly = ({ path }) => call('header_only', { path: T.nvarchar(path, 400) });
 export const fileListOnly = ({ path }) => call('filelist_only', { path: T.nvarchar(path, 400) });
 export const purgeBackupHistory = ({ keepDays }) => call('purge_backup_history', { keep_days: T.int(keepDays) });
+
+// --- the shared backup folder (SHARE_ACCESS=sql) ---------------------------------
+// Paths relative to the shared backup folder, in the catalog's form
+// (paths.js). The procedures check the form again and build the full path
+// themselves: no full path is ever sent. None of these takes a work slot.
+
+const REL_MAX = 400;
+function relParam(rel) {
+    if (typeof rel !== 'string' || rel === '' || rel.length > REL_MAX) throw new Error(`Invalid relative path for the shared backup folder: ${rel}`);
+    return T.nvarchar(rel, REL_MAX);
+}
+
+/** Creates <folder>/<type> (and its parent); result row { path }. */
+export const createFolder = ({ rel }) => call('create_folder', { rel: relParam(rel) });
+/** Deletes one .bak/.trn backup file; result row { outcome: 'deleted'|'missing' }. */
+export const deleteBackupFile = ({ rel }) => call('delete_backup_file', { rel: relParam(rel) });
+/** Result row { file_exists, size_bytes }. */
+export const fileInfo = ({ rel }) => call('file_info', { rel: relParam(rel) });
+/** Result rows { name, is_directory, size_bytes } of <folder>/<type>; none if it does not exist. */
+export const listFolder = ({ rel }) => call('list_folder', { rel: relParam(rel) });
+/** Result row { backup_root, reachable }. */
+export const shareCheck = () => call('share_check', {});
 
 const ERRORLOG_MAX = 1800;
 /** An informational line in the SQL Server error log (and, on Windows, the Application event log). */
