@@ -35,6 +35,8 @@ export function miscRoutes(router, { cfg }) {
     // Facts about this controller the dashboard shows (for example as placeholders).
     router.get('/api/info', async () => ({
         backupRoot: cfg.backupRoot,
+        // 'sql': the controller reaches the shared backup folder through the SQL Servers, so it has no path of its own.
+        shareAccess: cfg.shareAccess === 'sql' ? 'sql' : 'filesystem',
         maxParallel: settings.get('servers.max_parallel'),
         // What a database gets when it starts being managed (the Manage dialog says so).
         defaultSchedules: Object.fromEntries(DEFAULT_SCHEDULE_KEYS.map(([type, key]) => [type, settings.get(key)])),

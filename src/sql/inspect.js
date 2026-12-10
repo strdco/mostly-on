@@ -134,6 +134,16 @@ export async function helperStatus(server) {
     return classifyHelperStatus(r, server);
 }
 
+/** Whether this SQL Server reaches the shared backup folder: { backup_root, reachable }. */
+export async function shareCheck(serverId) {
+    const c = P.shareCheck();
+    return (await query(serverId, c.text, c.params)).recordset[0];
+}
+
+// The procedures that must be signed with mostly_on_files: create_folder and delete_backup_file.
+const FILES_SIGNED = 2;
+
+
 /** A folder in one form, for comparing (as servers.validate() stores it; Windows paths ignore case). */
 function folderKey(p) {
     if (!p) return null;
@@ -151,6 +161,8 @@ export function classifyHelperStatus(r, server = null) {
     if (r.helper_version == null) problems.push('the helper procedures are not installed.');
     else if (r.helper_version !== expected) problems.push(`the helper procedures are version ${r.helper_version}, and this version of Mostly-On needs version ${expected}.`);
     else if (r.signed_procedures < r.procedures) problems.push('some helper procedures were changed after setup and are no longer signed.');
+    else if (r.files_signed < FILES_SIGNED) problems.push('the procedures that create folders and delete backup files on the shared backup folder are not signed with the mostly_on_files certificate.');
+    else if (r.files_signer_sysadmin !== 1) problems.push('the login of the mostly_on_files certificate is not a member of sysadmin, so Mostly-On cannot create folders or delete backup files on the shared backup folder.');
     else if (!r.is_sysadmin && !r.can_execute) problems.push(`the login ${r.login_name} may not run the helper procedures.`);
     // The procedures only use the folders the setup script was run with, so a folder changed in Mostly-On needs the script again.
     if (server && r.helper_version === expected) {

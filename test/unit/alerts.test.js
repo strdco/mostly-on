@@ -422,3 +422,33 @@ test('disk space: a low volume and a low backup share alert, amber as a warning 
     health.forget(s1.id);
     closeDb();
 });
+
+test('SHARE_ACCESS=sql: a server that does not reach the shared backup folder alerts until it does again', async () => {
+    //SETUP
+    const crypto = await import('node:crypto');
+    const { openDb, closeDb } = await import('../../src/store/db.js');
+    const servers = await import('../../src/store/repos/servers.js');
+    const health = await import('../../src/engine/health.js');
+    const { setEngineConfig } = await import('../../src/engine/context.js');
+    const { collectConditions } = await import('../../src/notify/alerts.js');
+    openDb(':memory:');
+    setEngineConfig({ publicUrl: 'http://mo.test', shareAccess: 'sql' });
+    const s1 = servers.create(servers.validate({ name: 'sql1', host: 'sql1', username: 'u', password: 'p', sql_backup_root: '/b' }), crypto.randomBytes(32));
+    const live = (share) => health._setForTests(s1.id, { ok: true, databases: [], setup: { ready: true, problems: [] }, share });
+
+    //SUT
+    live({ reachable: false, root: '/var/opt/mssql/backup', error: null });
+    const lost = collectConditions().get(`shareaccess:${s1.id}`);
+    live({ reachable: true, root: '/var/opt/mssql/backup', error: null });
+    const back = collectConditions().has(`shareaccess:${s1.id}`);
+    live({ reachable: null, root: null, error: 'timeout' });
+    const notChecked = collectConditions().has(`shareaccess:${s1.id}`);
+
+    assert.equal(lost.severity, 'error');
+    assert.equal(lost.kind, 'share_access');
+    assert.match(lost.message, /^sql1 does not reach the shared backup folder \/var\/opt\/mssql\/backup:/);
+    assert.equal(back, false);
+    assert.equal(notChecked, false, 'a check that failed is not a lost share');
+    health.forget(s1.id);
+    closeDb();
+});

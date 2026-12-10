@@ -49,14 +49,26 @@ export function removeBlocker(id) {
     return null;
 }
 
-function withHealth(s) {
+/** A server as the API returns it: its row, its last health check, and the backup share's free space. Exported for tests. */
+export function withHealth(s) {
     const h = health.getHealth(s.id);
     return {
         ...s,
         remove_blocker: s.removed_at ? null : removeBlocker(s.id),
         work: slotStatus(s.id), // backups and restores: the limit, running now, waiting
         health: h
-            ? { ok: h.ok, checkedAt: h.checkedAt, error: h.error, warnings: h.warnings, info: h.info, databases: h.databases, setup: h.setup, volumes: h.volumes ?? null }
+            ? {
+                  ok: h.ok,
+                  checkedAt: h.checkedAt,
+                  error: h.error,
+                  warnings: h.warnings,
+                  info: h.info,
+                  databases: h.databases,
+                  setup: h.setup,
+                  volumes: h.volumes ?? null,
+                  // SHARE_ACCESS=sql: whether this server reaches the shared folder.
+                  share: h.share ?? null,
+              }
             : null,
         // Free space on the backup share, where this server's backups go (null before the first check).
         share: diskSpace.shareOf(s),

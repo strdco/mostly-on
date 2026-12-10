@@ -7,10 +7,8 @@ import * as backups from '../store/repos/backups.js';
 import * as restores from '../store/repos/restores.js';
 import * as forks from '../store/repos/forks.js';
 import * as health from './health.js';
-import fs from 'node:fs';
-import path from 'node:path';
+import * as share from '../share/index.js';
 import { BACKUP_TYPES, backupRelDir } from '../paths.js';
-import { engineConfig } from './context.js';
 import * as databases from '../store/repos/databases.js';
 import * as serversRepo from '../store/repos/servers.js';
 import * as events from '../store/repos/events.js';
@@ -124,7 +122,7 @@ export async function reconcileOnStartup() {
         events.add('warn', 'controller', `Cannot check ${what} on ${u.name} at startup: the server is unreachable${which}`, { serverId, data: { databases: u.databases } });
     }
     try {
-        reportOrphans();
+        await reportOrphans();
     } catch (err) {
         events.add('warn', 'controller', `Could not scan the backup volume for orphan files: ${err.message}`);
     }
@@ -169,20 +167,18 @@ function reportDrift(db, unreachable) {
     }
 }
 
-/** Backup files under a managed database's folders that the catalog does not know. Never deleted. */
-function reportOrphans() {
-    const root = engineConfig().backupRoot;
+/**
+ * Backup files under a managed database's folders that the catalog does not know. Never deleted.
+ * A folder that cannot be read (missing, or no SQL Server reaches the shared folder) is skipped.
+ */
+async function reportOrphans() {
     for (const db of databases.list()) {
         const known = new Set(backups.all(db.id).map((f) => f.rel_path));
         const orphans = [];
         for (const type of Object.keys(BACKUP_TYPES)) {
             const relDir = backupRelDir(db.name, type, folderServer(db));
-            let names = [];
-            try {
-                names = fs.readdirSync(path.join(root, relDir));
-            } catch {
-                continue;
-            }
+            const names = await share.list(relDir, { databaseId: db.id });
+            if (!names) continue;
             for (const n of names) if (!known.has(`${relDir}/${n}`)) orphans.push(`${relDir}/${n}`);
         }
         if (orphans.length) {

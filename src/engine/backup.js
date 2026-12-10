@@ -1,6 +1,5 @@
 // Backup engine: FULL / DIFF / LOG backups on a database's current primary.
-import fs from 'node:fs';
-import path from 'node:path';
+import * as share from '../share/index.js';
 import * as databases from '../store/repos/databases.js';
 import * as serversRepo from '../store/repos/servers.js';
 import * as backups from '../store/repos/backups.js';
@@ -22,47 +21,20 @@ function fail(status, message) {
     return Object.assign(new Error(message), { status, expose: true });
 }
 
-let chmodWarned = false;
-
-/**
- * mkdir -p for the controller-side directory (SQL Server's BACKUP does not
- * create folders). New folders are made group-writable with setgid, so SQL
- * Server's user can write into them; on shares that ignore modes (SMB/CIFS),
- * the mount options decide instead and the chmod is skipped.
- */
-export function ensureDir(server, relDir) {
-    const absDir = translatePath(relDir, server, pathOpts('rel', 'controller'));
-    let cur = absDir.slice(0, absDir.length - relDir.length).replace(/\/+$/, '') || '/';
-    if (!fs.existsSync(cur)) throw new Error(`Backup root ${cur} does not exist on the controller (is the shared volume mounted?)`);
-    for (const part of relDir.split('/')) {
-        cur = path.posix.join(cur, part);
-        if (fs.existsSync(cur)) continue;
-        try {
-            fs.mkdirSync(cur);
-        } catch (err) {
-            if (err.code === 'EEXIST') continue; // created meanwhile
-            throw new Error(`Mostly-On cannot create the folder ${cur} on the backup share (${err.code || err.message}). Check that the share is mounted read-write for Mostly-On's user (uid ${process.getuid?.() ?? '?'}).`);
-        }
-        try {
-            fs.chmodSync(cur, 0o2770); // umask would otherwise drop group write
-        } catch (err) {
-            if (!chmodWarned) {
-                chmodWarned = true;
-                log.warn('Cannot set permissions on new backup folders; the share decides them (mount options)', { folder: cur, err: err.code || err.message });
-            }
-        }
-    }
+/** Creates the backup folder <folder>/<type> on the shared folder before `server` writes there. */
+export async function ensureDir(server, relDir) {
+    await share.ensureDir(server, relDir);
 }
 
 /** The server a backups-only database's folder is named after (null for a log-shipped database). */
 export const folderServer = (db) => (isBackupOnly(db) ? db.backup_only_server_name : null);
 
-export function uniqueRelPath(db, type, server) {
+export async function uniqueRelPath(db, type, server) {
     const now = new Date();
     for (let i = 1; i < 100; i++) {
         const rel = backupRelPath(db.name, type, now, server.name, i === 1 ? '' : `_${i}`, folderServer(db));
         if (backups.byRelPath(rel)) continue;
-        if (fs.existsSync(translatePath(rel, server, pathOpts('rel', 'controller')))) continue;
+        if (!(await share.isFree(server, rel))) continue;
         return rel;
     }
     throw new Error('Could not find a free backup file name');
@@ -128,8 +100,8 @@ export async function startBackup(databaseId, requestedType, { trigger = 'manual
 
     let operation;
     try {
-        ensureDir(server, backupRelDir(db.name, type, folderServer(db)));
-        const relPath = uniqueRelPath(db, type, server);
+        await ensureDir(server, backupRelDir(db.name, type, folderServer(db)));
+        const relPath = await uniqueRelPath(db, type, server);
         const sqlPath = translatePath(relPath, server, pathOpts('rel', 'sql'));
         const stepDefs = backupSteps({ db, server, type, relPath, sqlPath, trigger, priority });
         operation = createOperation({
@@ -237,22 +209,52 @@ function backupSteps({ db, server, type, relPath, sqlPath, trigger = 'manual', p
 }
 
 /**
- * Inserts a backup set into the catalog and checks that the controller can
- * see the file (a wrong path mapping would silently break shipping and retention).
+ * Checks, without waiting for it, that the file a server just wrote is visible
+ * where it will be needed: from the controller (SHARE_ACCESS=filesystem) or
+ * from the database's other servers (sql). A wrong path mapping would silently
+ * break shipping and retention. One error event per place that does not see it.
+ */
+const VISIBLE_RETRY_MS = 5_000;
+
+/**
+ * visibleFrom(), asked again once after a few seconds for those that did not
+ * see the file: a network share (SMB/CIFS) can report a file another machine
+ * has just written as missing for a moment (cached negative lookup).
+ */
+async function notVisibleAfterRetry(file, servers) {
+    const first = await share.visibleFrom(file, servers);
+    if (!first.some((r) => r.visible === false)) return [];
+    await new Promise((resolve) => setTimeout(resolve, VISIBLE_RETRY_MS).unref?.());
+    const again = await share.visibleFrom(file, servers.filter((s) => first.some((r) => r.serverId === s.id && r.visible === false)));
+    return again.filter((r) => r.visible === false);
+}
+
+function checkVisible({ db, server, relPath, operationId }) {
+    const others = databases
+        .replicas(db.id)
+        .map((r) => serversRepo.get(r.server_id))
+        .filter((s) => s && s.id !== server.id && s.enabled && !s.removed_at);
+    const file = { database_id: db.id, server_id: server.id, rel_path: relPath };
+    notVisibleAfterRetry(file, others)
+        .then((results) => {
+            for (const r of results) {
+                const message =
+                    r.serverId == null
+                        ? `The controller cannot see backup file ${r.path} written by ${server.name}. Check the backup path mapping of ${server.name}: its SQL path and the controller path must be the same shared volume.`
+                        : `${r.name} cannot see backup file ${relPath} written by ${server.name}. Check the shared backup folder of both servers: their SQL paths must be the same shared folder, and ${r.name}'s service account must be able to read it.`;
+                events.add('error', 'backup', message, { databaseId: db.id, serverId: r.serverId ?? server.id, operationId });
+            }
+        })
+        .catch((err) => log.warn('Could not check that a new backup file is visible', { file: relPath, err }));
+}
+
+/**
+ * Inserts a backup set into the catalog (size as msdb recorded it) and checks
+ * in the background that the file is visible where it will be needed.
  */
 export function recordBackupFile({ db, server, bs, relPath, operationId = null, isTail = false, type = null }) {
-    let size = bs.size_bytes;
-    const controllerPath = translatePath(relPath, server, pathOpts('rel', 'controller'));
-    try {
-        size = fs.statSync(controllerPath).size;
-    } catch {
-        events.add(
-            'error',
-            'backup',
-            `The controller cannot see backup file ${controllerPath} written by ${server.name}. Check the backup path mapping of ${server.name}: its SQL path and the controller path must be the same shared volume.`,
-            { databaseId: db.id, serverId: server.id, operationId },
-        );
-    }
+    const size = bs.size_bytes;
+    checkVisible({ db, server, relPath, operationId });
     return backups.insert({
         database_id: db.id,
         server_id: server.id,

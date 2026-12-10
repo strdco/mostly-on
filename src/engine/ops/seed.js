@@ -233,7 +233,7 @@ export function seedSteps({ db, target, params }) {
             label: `Prepare ${target.name}`,
             run: async (ctx) => {
                 const full = fileOf(ctx.state.fullFileId);
-                if (!(await confirmOnDisk(full))) throw new Error(`Backup file ${full.rel_path} is missing from the backup volume`);
+                if ((await confirmOnDisk(full, { prefer: target.id })) === false) throw new Error(`Backup file ${full.rel_path} is missing from the backup volume`);
                 const live = await liveState();
                 let note = '';
                 if (live) {
@@ -263,7 +263,7 @@ export function seedSteps({ db, target, params }) {
             },
             run: async (ctx) => {
                 const full = fileOf(ctx.state.fullFileId);
-                if (!(await confirmOnDisk(full))) throw new Error(`Backup file ${full.rel_path} is missing from the backup volume`);
+                if ((await confirmOnDisk(full, { prefer: target.id })) === false) throw new Error(`Backup file ${full.rel_path} is missing from the backup volume`);
                 await restoreFile({
                     db,
                     server: target,
@@ -289,7 +289,7 @@ export function seedSteps({ db, target, params }) {
             },
             run: async (ctx) => {
                 const diff = fileOf(ctx.state.diffFileId);
-                if (!(await confirmOnDisk(diff))) throw new Error(`Backup file ${diff.rel_path} is missing from the backup volume`);
+                if ((await confirmOnDisk(diff, { prefer: target.id })) === false) throw new Error(`Backup file ${diff.rel_path} is missing from the backup volume`);
                 await restoreFile({ db, server: target, file: diff, operationId: ctx.op.id, onInfo: (m) => ctx.progress(m), onWait: (t) => ctx.progress(t) });
                 return recordPosition(db, target, diff);
             },
@@ -388,8 +388,8 @@ function safetyBackupStep({ db, target, params }) {
                 await P.run(target.id, P.setState({ db: db.name, state: 'ONLINE_RESTRICTED' }), { timeoutMs: 300_000 });
                 note = ' (brought ONLINE in RESTRICTED_USER mode for the backup)';
             }
-            ensureDir(target, backupRelDir(db.name, 'DIVERGED'));
-            const relPath = uniqueRelPath(db, 'DIVERGED', target);
+            await ensureDir(target, backupRelDir(db.name, 'DIVERGED'));
+            const relPath = await uniqueRelPath(db, 'DIVERGED', target);
             ctx.save({ safetyRelPath: relPath });
             const safety = (continueAfterError) =>
                 P.takeBackup({
@@ -452,10 +452,10 @@ async function takeFull(ctx, db) {
     }
 }
 
-function pickLatest(ctx, db) {
+async function pickLatest(ctx, db) {
     const inFamily = (f) => !db.family_guid || !f.family_guid || f.family_guid === db.family_guid;
     // Refresh file_status of the candidate bases first, so a FULL deleted by hand is not picked.
-    for (const f of backups.all(db.id)) if (inFamily(f) && (f.type === 'FULL' || f.type === 'DIFF') && f.file_status !== 'deleted') fileOnDisk(f);
+    for (const f of backups.all(db.id)) if (inFamily(f) && (f.type === 'FULL' || f.type === 'DIFF') && f.file_status !== 'deleted') await fileOnDisk(f);
     const files = backups.all(db.id).filter(inFamily);
     const lineage = forks.lineage(db.id);
     const base = newestBaseOnLineage(files, lineage);

@@ -19,7 +19,11 @@
 //   op:<id>               a seed, reseed or failover failed or was interrupted
 //   disk:<srv>:<volume>   little free space where a server keeps database files (public/views/space.js:
 //                         warning when amber, error when red)
-//   share:<path>          little free space on the backup share, as the controller sees it (same limits)
+//   share:<path>          little free space on the backup share, as the controller sees it (same limits;
+//                         SHARE_ACCESS=filesystem only: with sql the free space is not read)
+//   sharefull:<srv>       backups on a server failed because their destination is full (any platform,
+//                         also with SHARE_ACCESS=sql, where the free space is not read); clears when those
+//                         backups succeed again
 //   test_restore:<db>     the newest test restore of a database (with test restores on) failed, or CHECKDB
 //                         found errors in it (error); CHECKDB could not finish, or the test server was
 //                         unreachable (warning). Resolves when a later test restore succeeds.
@@ -48,6 +52,7 @@ import { backupsText } from '../engine/ops/test-restore.js';
 import { lagLimits, delayedGap } from '../../public/views/lag.js';
 import { spaceLevel, spaceText } from '../../public/views/space.js';
 import * as diskSpace from '../engine/disk-space.js';
+import { isOutOfSpace } from '../share/space-errors.js';
 import { engineConfig } from '../engine/context.js';
 import { publish } from '../bus.js';
 import { log } from '../log.js';
@@ -120,6 +125,17 @@ export function collectConditions() {
                 kind: 'setup',
                 severity: 'error',
                 message: `Mostly-On cannot back up or restore on ${s.name}: ${h.setup.problems.join(' ')} Run the setup script for ${s.name} (Servers page).`,
+                serverId: s.id,
+                link: link.server(s.id),
+            });
+        }
+        // SHARE_ACCESS=sql: a server that does not reach the shared backup folder (share is null otherwise).
+        if (h?.ok && h.share?.reachable === false) {
+            add({
+                key: `shareaccess:${s.id}`,
+                kind: 'share_access',
+                severity: 'error',
+                message: `${s.name} does not reach the shared backup folder ${h.share.root}: backups and restores there fail, and Mostly-On asks the other servers for its files. Check that the folder is mounted (or the share is reachable) for SQL Server on ${s.name}.`,
                 serverId: s.id,
                 link: link.server(s.id),
             });
@@ -231,10 +247,14 @@ export function collectConditions() {
     }
 
     const dbNames = new Map(databases.list().map((d) => [d.id, dbLabel(d)]));
+    const fullShare = new Map(); // server id -> labels of the backups that failed there because the destination is full
     for (const f of ops.failedBackups()) {
         // A DIFF or LOG that does not apply now (the database left FULL recovery): its old failure no longer matters.
         if (skippedNow.get(f.database_id)?.[f.backup_type]) continue;
         if (pendingDrop(f.database_id)) continue;
+        if (f.server_id != null && isOutOfSpace(f.error)) {
+            fullShare.set(f.server_id, [...(fullShare.get(f.server_id) ?? []), `${f.backup_type} of ${dbNames.get(f.database_id) ?? `database #${f.database_id}`}`]);
+        }
         add({
             key: `backup:${f.database_id}:${f.backup_type}`,
             kind: 'backup_failed',
@@ -242,6 +262,18 @@ export function collectConditions() {
             message: `${f.backup_type} backup of ${dbNames.get(f.database_id) ?? `database #${f.database_id}`} ${f.status === 'interrupted' ? 'was interrupted' : 'failed'}${f.error ? `: ${f.error}` : ''}`,
             databaseId: f.database_id,
             link: link.db(f.database_id),
+        });
+    }
+    // Reactive: works on every server, also with SHARE_ACCESS=sql, where the share's free space is not read.
+    for (const [serverId, failed] of fullShare) {
+        const name = serversRepo.get(serverId)?.name ?? `server #${serverId}`;
+        add({
+            key: `sharefull:${serverId}`,
+            kind: 'share_full',
+            severity: 'error',
+            message: `Backups on ${name} fail because their destination is full (${someNames(failed)}). Until there is room, log shipping stops: free up space on the backup share, shorten retention (Settings), or make the share bigger.`,
+            serverId,
+            link: link.server(serverId),
         });
     }
 

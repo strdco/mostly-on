@@ -2,7 +2,10 @@
 // each server's own controller path of the share, if it has one. When the
 // share is full, backups fail and log shipping stops. (Free space on the
 // servers' data and log volumes is read by the health check: health.js.)
-import fs from 'node:fs';
+// With SHARE_ACCESS=sql the controller does not mount the share, so its free
+// space is not read: no entries, no alerts.
+import * as share from '../share/index.js';
+import { freeSpace } from '../share/filesystem.js';
 import * as serversRepo from '../store/repos/servers.js';
 import { engineConfig } from './context.js';
 import { log } from '../log.js';
@@ -15,13 +18,17 @@ const rootOf = (server) => server.controller_backup_root || engineConfig().backu
 
 /** Reads the free space of every controller path of the share. */
 export async function check() {
+    if (!share.spaceSupported()) {
+        state.clear();
+        return;
+    }
     const paths = new Set([engineConfig().backupRoot, ...serversRepo.list().filter((s) => s.enabled).map(rootOf)]);
     for (const path of paths) {
         const prev = state.get(path);
         let next;
         try {
-            const s = await fs.promises.statfs(path);
-            next = { path, total: s.blocks * s.bsize, free: s.bavail * s.bsize, checkedAt: new Date().toISOString(), error: null };
+            const { total, free } = await freeSpace(path);
+            next = { path, total, free, checkedAt: new Date().toISOString(), error: null };
         } catch (err) {
             if (!prev?.error) log.warn('Could not read the free space of the backup share', { path, err });
             next = { path, total: null, free: null, checkedAt: new Date().toISOString(), error: err.message };

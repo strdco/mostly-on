@@ -50,7 +50,19 @@ test('the owner SID is sent as binary', () => {
     assert.equal(P.recover({ db: 'Sales' }).params.owner_sid.value, null);
 });
 
-const ready = { helper_version: P.HELPER_VERSION, procedures: 11, signed_procedures: 11, can_execute: 1, view_server_state: 1, view_any_definition: 1, read_msdb: 1, is_sysadmin: 0, login_name: 'mostly_on' };
+const ready = {
+    helper_version: P.HELPER_VERSION,
+    procedures: 16,
+    signed_procedures: 16,
+    files_signed: 2,
+    files_signer_sysadmin: 1,
+    can_execute: 1,
+    view_server_state: 1,
+    view_any_definition: 1,
+    read_msdb: 1,
+    is_sysadmin: 0,
+    login_name: 'mostly_on',
+};
 
 test('readiness: ready, missing, out of date, unsigned, no permissions', () => {
     assert.deepEqual(classifyHelperStatus(ready).problems, []);
@@ -60,6 +72,119 @@ test('readiness: ready, missing, out of date, unsigned, no permissions', () => {
     assert.match(classifyHelperStatus({ ...ready, signed_procedures: 10 }).problems[0], /no longer signed/);
     assert.match(classifyHelperStatus({ ...ready, can_execute: 0 }).problems[0], /may not run/);
     assert.match(classifyHelperStatus({ ...ready, read_msdb: 0 }).problems[0], /read permissions/);
+});
+
+test('readiness: the two shared-folder procedures need the mostly_on_files signature, and its login in sysadmin', () => {
+    //SETUP
+    const resigned = { ...ready, files_signed: 1 };
+    const notSysadmin = { ...ready, files_signer_sysadmin: 0 };
+    const noLogin = { ...ready, files_signer_sysadmin: null };
+
+    //SUT
+    const unsigned = classifyHelperStatus(resigned);
+    const demoted = classifyHelperStatus(notSysadmin);
+    const missing = classifyHelperStatus(noLogin);
+
+    assert.equal(unsigned.ready, false);
+    assert.match(unsigned.problems[0], /not signed with the mostly_on_files certificate/);
+    assert.equal(demoted.ready, false);
+    assert.match(demoted.problems[0], /mostly_on_files certificate is not a member of sysadmin/);
+    assert.equal(missing.ready, false);
+});
+
+test('readiness query: the sysadmin membership of mostly_on_files comes from the catalog views', async () => {
+    //SETUP
+    const { HELPER_STATUS } = await import('../../src/sql/tsql.js');
+
+    //SUT
+    const column = /([\s\S]*?) AS files_signer_sysadmin/.exec(HELPER_STATUS.split('AS files_signed,')[1])?.[1] ?? '';
+
+    // IS_SRVROLEMEMBER with a login name returns NULL for a caller outside sysadmin (Mostly-On's login).
+    assert.doesNotMatch(column.replace(/--.*$/gm, ''), /IS_SRVROLEMEMBER/);
+    assert.match(column, /sys\.server_role_members/);
+    assert.match(column, /r\.name=N'sysadmin'/);
+    assert.match(column, /m\.name=N'mostly_on_files'/);
+});
+
+test('shared folder calls: only the relative path travels, as a parameter', () => {
+    //SETUP
+    const rel = 'Sales/LOG/Sales_LOG_20261201_101500_sql1.trn';
+
+    //SUT
+    const calls = [
+        [P.createFolder({ rel: 'Sales/LOG' }), 'create_folder'],
+        [P.deleteBackupFile({ rel }), 'delete_backup_file'],
+        [P.fileInfo({ rel }), 'file_info'],
+        [P.listFolder({ rel: 'Sales/LOG' }), 'list_folder'],
+    ];
+    const check = P.shareCheck();
+
+    for (const [c, proc] of calls) {
+        assertOnlyPlaceholders(c, proc);
+        assert.equal(c.work, false, `${proc} takes no work slot`);
+    }
+    assert.equal(P.deleteBackupFile({ rel }).params.rel.value, rel);
+    assert.equal(check.text, 'EXEC master.mostly_on.share_check;');
+    assert.throws(() => P.deleteBackupFile({ rel: '' }), /Invalid relative path/);
+    assert.throws(() => P.fileInfo({ rel: 'x'.repeat(401) }), /Invalid relative path/);
+});
+
+/** The text of one procedure of the setup script, up to its GO. */
+function procedureText(sql, name) {
+    return new RegExp(`CREATE PROCEDURE mostly_on\\.${name}\\b[\\s\\S]*?\\nGO`).exec(sql)?.[0] ?? '';
+}
+
+test('the setup script: create_folder and delete_backup_file run as sysadmin, so they call nothing else', async () => {
+    //SETUP
+    const { readFileSync } = await import('node:fs');
+    const sql = readFileSync(new URL('../../sql/mostly-on-helpers.sql', import.meta.url), 'utf8');
+
+    //SUT
+    const create = procedureText(sql, 'create_folder');
+    const remove = procedureText(sql, 'delete_backup_file');
+
+    for (const [name, body] of [['create_folder', create], ['delete_backup_file', remove]]) {
+        assert.ok(body, `${name} is in the script`);
+        assert.doesNotMatch(body, /sp_executesql|EXEC(UTE)?\s*\(/i, `${name}: no dynamic SQL`);
+        const afterHeader = body.split('\n').slice(1).join('\n');
+        assert.doesNotMatch(afterHeader, /mostly_on\.(?!settings\b)\w+/, `${name}: no other Mostly-On function or procedure`);
+        assert.match(body, /@rel\s+nvarchar\(400\)\r?\nAS/, `${name} takes only the relative path`);
+        assert.match(body, /COLLATE Latin1_General_BIN2 LIKE N'%\[\^A-Za-z0-9_\.~@\/-\]%'/, `${name}: only the characters of safe names`);
+        assert.match(body, /CHARINDEX\(N'\.\.', @r\)>0/, `${name}: no ".."`);
+        assert.match(body, /NOT IN \(N'FULL', N'DIFF', N'LOG', N'DIVERGED'\)/, `${name}: only the backup type folders`);
+    }
+    assert.match(create, /EXECUTE @rc=master\.sys\.xp_create_subdir @path;/);
+    assert.match(remove, /EXECUTE @rc=master\.sys\.xp_delete_file 0, @path;/, 'file type 0: SQL Server backups only');
+    assert.match(remove, /CASE @type WHEN N'LOG' THEN N'\.trn' ELSE N'\.bak' END/, 'the extension follows the type');
+});
+
+test('the setup script: a second certificate in sysadmin signs only the two shared-folder procedures', async () => {
+    //SETUP
+    const { readFileSync } = await import('node:fs');
+    const sql = readFileSync(new URL('../../sql/mostly-on-helpers.sql', import.meta.url), 'utf8');
+
+    //SUT
+    const signatures = [...sql.matchAll(/ADD SIGNATURE TO mostly_on\.(\w+) BY CERTIFICATE mostly_on_files/g)].map((m) => m[1]);
+
+    assert.deepEqual(signatures.sort(), ['create_folder', 'delete_backup_file']);
+    assert.match(sql, /AND p\.name NOT IN \(N'create_folder', N'delete_backup_file'\);/, 'mostly_on_signing signs the others');
+    assert.match(sql, /ALTER SERVER ROLE sysadmin ADD MEMBER mostly_on_files;/);
+    assert.match(sql, /ALTER CERTIFICATE mostly_on_files REMOVE PRIVATE KEY;/);
+    assert.match(sql, /IF \(CERT_ID\(N'mostly_on_files'\) IS NOT NULL\) DROP CERTIFICATE mostly_on_files;/, 'a new run starts clean');
+    assert.doesNotMatch(sql, /xp_fileexist|xp_dirtree/, 'they answer falsely without sysadmin: never used');
+    assert.doesNotMatch(sql, /sysadmin ADD MEMBER mostly_on_signing/, 'the main certificate stays out of sysadmin');
+});
+
+test('the setup script: certificate subjects have no comma (SQL Server refuses them with error 15297)', async () => {
+    //SETUP
+    const { readFileSync } = await import('node:fs');
+    const sql = readFileSync(new URL('../../sql/mostly-on-helpers.sql', import.meta.url), 'utf8');
+
+    //SUT
+    const subjects = [...sql.matchAll(/WITH SUBJECT=N''(.*?)''/g)].map((m) => m[1]);
+
+    assert.equal(subjects.length, 2, 'mostly_on_signing and mostly_on_files');
+    for (const s of subjects) assert.doesNotMatch(s, /[,=+<>#;"\\]/, `"${s}": no X.500 special characters`);
 });
 
 test('readiness: a new login, before the script has run, is only told to run it', () => {

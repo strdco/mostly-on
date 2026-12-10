@@ -167,7 +167,7 @@ export function replicaRoutes(router) {
         if (!['broken', 'needs_reseed'].includes(rep.chain_state)) throw new HttpError(409, `Shipping to ${rep.server_name} has not stopped, so there is nothing to try again`);
         let found = 0;
         for (const f of backups.all(db.id)) {
-            if (f.file_status === 'missing' && fileOnDisk(f)) found++;
+            if (f.file_status === 'missing' && (await fileOnDisk(f, { prefer: rep.server_id })) === true) found++;
         }
         databases.updateReplica(db.id, rep.server_id, { chain_state: 'ok', chain_reason: null });
         events.add('info', 'restore', `Trying shipping of ${db.name} to ${rep.server_name} again${found ? ` (${found} missing backup file(s) are back)` : ''}`, {

@@ -1,6 +1,5 @@
 // Restore primitives shared by the restore loop, seeding and (later) failovers.
-import fs from 'node:fs';
-import * as serversRepo from '../store/repos/servers.js';
+import * as share from '../share/index.js';
 import * as backups from '../store/repos/backups.js';
 import * as restores from '../store/repos/restores.js';
 import * as P from '../sql/privileged.js';
@@ -12,19 +11,16 @@ import { undoFilePath, classifyRestoreError } from './restore-plan.js';
 import { publish } from '../bus.js';
 
 /**
- * Checks that a cataloged backup file is on the shared volume (as the
- * controller sees it) and keeps file_status in line with what is found.
+ * Checks that a cataloged backup file is on the shared backup folder and keeps
+ * file_status in line with what is found. Returns true, false, or 'unknown'
+ * when nobody could check (SHARE_ACCESS=sql with no SQL Server reachable):
+ * then file_status is left alone. `prefer`: the server asked first.
  */
-export function fileOnDisk(file) {
-    const exists = existsOnShare(file);
-    if (exists && file.file_status === 'missing') backups.markStatus(file.id, 'present');
-    if (!exists && file.file_status === 'present') backups.markStatus(file.id, 'missing');
+export async function fileOnDisk(file, { prefer = null } = {}) {
+    const exists = await share.exists(file, { prefer });
+    if (exists === true && file.file_status === 'missing') backups.markStatus(file.id, 'present');
+    if (exists === false && file.file_status === 'present') backups.markStatus(file.id, 'missing');
     return exists;
-}
-
-function existsOnShare(file) {
-    const writer = serversRepo.get(file.server_id);
-    return fs.existsSync(translatePath(file.rel_path, writer, pathOpts('rel', 'controller')));
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,15 +41,21 @@ export function restoringNow(databaseId, serverId) {
  * missing. A network share (SMB/CIFS) can keep reporting "no such file" for a
  * moment after another machine (the SQL Server that took the backup) created it,
  * because the client caches the earlier negative lookup.
+ * Returns true, false, or 'unknown' (nobody could check: file_status is left
+ * alone, and callers treat it as "try again later", never as missing).
  */
-export async function confirmOnDisk(file, { attempts = 6, delayMs = 1000 } = {}) {
+export async function confirmOnDisk(file, { attempts = 6, delayMs = 1000, prefer = null } = {}) {
+    let answered = false;
     for (let i = 0; i < attempts; i++) {
         if (i) await sleep(delayMs);
-        if (existsOnShare(file)) {
+        const exists = await share.exists(file, { prefer });
+        if (exists === true) {
             if (file.file_status === 'missing') backups.markStatus(file.id, 'present');
             return true;
         }
+        if (exists === false) answered = true;
     }
+    if (!answered) return 'unknown';
     if (file.file_status === 'present') backups.markStatus(file.id, 'missing');
     return false;
 }
