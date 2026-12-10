@@ -8,6 +8,13 @@ You need:
 - **A file server or NAS for the backup share**, which every SQL Server and this machine can reach. Not one of the SQL Servers: if that machine fails, its share fails with it, just when you need the backups to fail over.
 - **Network access** from this machine to each SQL Server's port (TCP 1433 by default).
 
+> [!TIP]
+> **Optional, `SHARE_ACCESS=sql`:** Mostly-On reaches the backup share through the SQL Servers, so this machine does not need it.
+> Skip [step 3](#3-mount-the-share-on-this-machine), [step 5](#5-hand-the-share-to-the-container) and the share check in [step 6](#6-start-it), and in step 1 export or share the folder only to the SQL Servers.
+> The SQL Servers' service accounts must be able to read, write and delete each other's files (default ACLs, or NFS `all_squash`, when they run as different users).
+> See [Reaching the share through SQL Server](../README.md#reaching-the-share-through-sql-server).
+> With the default, `SHARE_ACCESS=filesystem`, follow every step.
+
 > [!NOTE]
 > **Only Windows servers?** Create a small Linux VM, for example in Hyper-V, and follow this guide inside the VM.
 > Docker Desktop and WSL are fine for trying Mostly-On out, but they're built for desktops, not servers: they don't start by themselves when the machine boots.
@@ -67,6 +74,8 @@ Do this once, on the file server. Pick NFS or SMB:
   Anyone in the `docker` group can do anything root can on this machine, so add only the people who manage it. Or leave it, and put `sudo` in front of each `docker` command.
 
 ## 3. Mount the share on this machine
+
+*`SHARE_ACCESS=filesystem` only.*
 
 Mostly-On runs in a container, and a container only sees the folders you hand it. So you mount the share on this machine first, at `/mnt/sqlbackup`, and hand it to the container in step 5.
 
@@ -142,6 +151,8 @@ Mostly-On runs in a container, and a container only sees the folders you hand it
 
 ## 5. Hand the share to the container
 
+*`SHARE_ACCESS=filesystem` only.*
+
 - [ ] In `docker-compose.yml`, replace the line `- backup:/backup` with the share, and remove the `backup:` line under `volumes:` at the bottom. The end of the file then looks like this (comments left out):
 
   ```yaml
@@ -171,7 +182,7 @@ Leave `controller-data` as it is. That volume holds Mostly-On's catalog (setting
 
   If it doesn't come up, `docker compose ps` shows whether it's running, and `docker compose logs --tail 50 controller` shows why not.
 
-- [ ] Check that it can write and delete on the share:
+- [ ] `SHARE_ACCESS=filesystem` only: check that it can write and delete on the share. With `SHARE_ACCESS=sql`, each server's page shows instead whether that SQL Server reaches the share, once its setup script (version 10) has run.
 
   ```sh
   docker compose exec controller sh -c 'touch /backup/.test && rm /backup/.test && echo OK'

@@ -28,6 +28,10 @@ services:
       PUSHOVER_APP_TOKEN: ${PUSHOVER_APP_TOKEN:-}
       PUSHOVER_USER_KEY: ${PUSHOVER_USER_KEY:-}
       PUSHOVER_API_URL: ${PUSHOVER_API_URL:-https://api.pushover.net/1/messages.json}
+      # How Mostly-On reaches the shared backup folder. filesystem (default): the
+      # mount below. sql: through the SQL Servers' helper procedures, and the mount
+      # below can go (README, "Reaching the share through SQL Server").
+      SHARE_ACCESS: ${SHARE_ACCESS:-filesystem}
     ports: ["${CONTROLLER_PORT:-8080}:8080"]
     volumes:
       # The catalog (settings, history, operation journal). Keep this volume:
@@ -35,7 +39,7 @@ services:
       - controller-data:/data
       # The shared backup folder that your SQL Servers write to. Replace this
       # with the share, mounted on this machine (/mnt/sqlbackup:/backup).
-      # See setup/mostly-on-container.md.
+      # See setup/mostly-on-container.md. Not needed with SHARE_ACCESS=sql.
       - backup:/backup
 
 volumes:
