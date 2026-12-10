@@ -1,6 +1,6 @@
 // Discovery of databases that could be managed, and detection of backups the
 // controller did not take ("foreign" backups).
-import fs from 'node:fs';
+import * as share from '../share/index.js';
 import * as databases from '../store/repos/databases.js';
 import * as serversRepo from '../store/repos/servers.js';
 import * as backups from '../store/repos/backups.js';
@@ -119,7 +119,7 @@ export async function scanForeign(db) {
         if (own) {
             // Still being recorded by its own operation: leave it alone.
             if (['running', 'queued'].includes(own.op.status)) continue;
-            if (tryImportOwn(db, server, bs, own.relPath)) {
+            if (await tryImportOwn(db, server, bs, own.relPath)) {
                 changed = true;
                 continue;
             }
@@ -185,10 +185,10 @@ export function ownBackupClaim(db, server, bs) {
     return recorded.includes(relPath) ? { op, relPath } : null;
 }
 
-function tryImportOwn(db, server, bs, relPath) {
+async function tryImportOwn(db, server, bs, relPath) {
     if (backups.byRelPath(relPath)) return false;
-    const controllerPath = translatePath(relPath, server, pathOpts('rel', 'controller'));
-    if (!fs.existsSync(controllerPath)) return false;
+    // Only a file still on the shared folder; 'unknown' (nobody could look) waits for the next scan.
+    if ((await share.exists({ database_id: db.id, server_id: server.id, rel_path: relPath }, { prefer: server.id })) !== true) return false;
     const file = recordBackupFile({ db, server, bs, relPath });
     events.add('warn', 'backup', `Found a ${bs.type} backup Mostly-On took but had not recorded (${relPath}); it is recorded now`, {
         databaseId: db.id,

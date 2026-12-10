@@ -133,11 +133,11 @@ export function planFiles(ctx) {
 
 /** Works out the plan and checks every file is on the share; saves it in the operation. */
 async function makePlan(ctx, db, at) {
-    for (const f of familyFiles(db)) if (f.file_status !== 'deleted') fileOnDisk(f);
+    for (const f of familyFiles(db)) if (f.file_status !== 'deleted') await fileOnDisk(f);
     const plan = pointInTimePlan({ files: familyFiles(db), lineage: forks.lineage(db.id), at });
     if (plan.problem) throw new Error(plan.problem);
     for (const f of [plan.full, plan.diff, ...plan.logs].filter(Boolean)) {
-        if (!(await confirmOnDisk(f))) throw new Error(`Backup file ${f.rel_path} is missing from the backup share`);
+        if ((await confirmOnDisk(f)) === false) throw new Error(`Backup file ${f.rel_path} is missing from the backup share`);
     }
     const planFileIds = [plan.full.id, plan.diff?.id, ...plan.logs.map((f) => f.id)].filter(Boolean);
     ctx.save({ plan: { fullId: plan.full.id, diffId: plan.diff?.id ?? null, logIds: plan.logs.map((f) => f.id) }, planFileIds });
@@ -180,7 +180,7 @@ export async function restoreChain(
     const t = at == null ? null : new Date(at).getTime();
 
     if (!get().full) {
-        if (!(await confirmOnDisk(files.full))) throw new Error(`Backup file ${files.full.rel_path} is missing from the backup share`);
+        if ((await confirmOnDisk(files.full)) === false) throw new Error(`Backup file ${files.full.rel_path} is missing from the backup share`);
         ctx.progress(`${server.name}: restoring ${files.full.rel_path}`);
         await assertSameBackup(server, files.full, sqlPath(files.full));
         await run(P.restoreDatabase({ db: name, path: sqlPath(files.full), moves, replace, mustNotExist, testCopy }));
@@ -213,7 +213,7 @@ export async function restoreChain(
             continue;
         }
         if (position && L.lte(log.last_lsn, position)) continue; // the base already holds all of it
-        if (!(await confirmOnDisk(log))) throw new Error(`Backup file ${log.rel_path} is missing from the backup share`);
+        if ((await confirmOnDisk(log)) === false) throw new Error(`Backup file ${log.rel_path} is missing from the backup share`);
         // Only a log that may hold the point in time gets STOPAT: earlier ones are restored whole,
         // so servers in other time zones never stop too early.
         const mayHold = t !== null && (!log.backup_finish || new Date(log.backup_finish).getTime() + SECOND_MS >= t);
@@ -391,8 +391,8 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
             },
             run: async (ctx) => {
                 await waitPastPointInTime(ctx, at);
-                ensureDir(primaryServer, backupRelDir(db.name, 'LOG'));
-                const relPath = uniqueRelPath(db, 'LOG', primaryServer);
+                await ensureDir(primaryServer, backupRelDir(db.name, 'LOG'));
+                const relPath = await uniqueRelPath(db, 'LOG', primaryServer);
                 ctx.save({ tailRelPath: relPath });
                 const tail = P.tailLog({
                     db: db.name,

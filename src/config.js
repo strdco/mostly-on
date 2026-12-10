@@ -38,6 +38,9 @@ export function loadConfig({ requireSecrets = true } = {}) {
         port: int('PORT', 8080, { min: 1, max: 65535 }),
         host: str('HOST', '0.0.0.0'),
         dataDir: path.resolve(str('DATA_DIR', './data')),
+        // How the controller reaches the shared backup folder: 'sql' (through the SQL Servers'
+        // helper procedures, no mount) or 'filesystem' (mounted at BACKUP_ROOT).
+        shareAccess: str('SHARE_ACCESS', 'filesystem'),
         backupRoot: path.posix.normalize(str('BACKUP_ROOT', '/backup')).replace(/\/+$/, '') || '/',
         adminUser: str('ADMIN_USER', 'admin'),
         adminPasswordHash: str('ADMIN_PASSWORD_HASH', ''),
@@ -54,6 +57,9 @@ export function loadConfig({ requireSecrets = true } = {}) {
         },
     };
 
+    if (!['sql', 'filesystem'].includes(cfg.shareAccess)) {
+        throw new Error(`SHARE_ACCESS must be sql or filesystem, got "${cfg.shareAccess}"`);
+    }
     if (!['debug', 'info', 'warn', 'error'].includes(cfg.logLevel)) {
         throw new Error(`LOG_LEVEL must be one of debug, info, warn, error`);
     }

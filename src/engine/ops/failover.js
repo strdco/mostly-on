@@ -282,8 +282,8 @@ function plannedSteps({ db, oldServer, target, holder }) {
                 return `The tail-log backup was taken before the interruption; recorded as #${file.id}`;
             },
             run: async (ctx) => {
-                ensureDir(oldServer, backupRelDir(db.name, 'LOG'));
-                const relPath = uniqueRelPath(db, 'LOG', oldServer);
+                await ensureDir(oldServer, backupRelDir(db.name, 'LOG'));
+                const relPath = await uniqueRelPath(db, 'LOG', oldServer);
                 ctx.save({ tailRelPath: relPath });
                 const tail = P.tailLog({
                     db: db.name,
@@ -421,8 +421,8 @@ function forcedSteps({ db, oldServer, target, holder, tailLog = 'best_effort' })
             },
             run: async (ctx) => {
                 try {
-                    ensureDir(oldServer, backupRelDir(db.name, 'LOG'));
-                    const relPath = ctx.state.tailRelPath || uniqueRelPath(db, 'LOG', oldServer);
+                    await ensureDir(oldServer, backupRelDir(db.name, 'LOG'));
+                    const relPath = ctx.state.tailRelPath || (await uniqueRelPath(db, 'LOG', oldServer));
                     ctx.save({ tailRelPath: relPath });
                     const tail = (continueAfterError) =>
                         P.tailLog({

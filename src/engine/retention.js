@@ -1,8 +1,7 @@
 // Retention: deletes old backup files from the shared volume under the rules
 // in chain.retentionPlan(), purges routine operation records and, if enabled,
 // old msdb backup history.
-import fs from 'node:fs';
-import path from 'node:path';
+import * as share from '../share/index.js';
 import * as databases from '../store/repos/databases.js';
 import * as serversRepo from '../store/repos/servers.js';
 import * as backups from '../store/repos/backups.js';
@@ -14,8 +13,6 @@ import * as settings from '../store/repos/settings.js';
 import * as health from './health.js';
 import * as P from '../sql/privileged.js';
 import { sqlErrorText } from '../sql/pool.js';
-import { translatePath } from '../paths.js';
-import { pathOpts } from './context.js';
 import { retentionPlan } from './chain.js';
 import { tryAcquire } from './locks.js';
 import { publish } from '../bus.js';
@@ -37,27 +34,11 @@ function filesInUse() {
     return ids;
 }
 
-function deleteFile(file) {
-    const server = serversRepo.get(file.server_id);
-    const abs = translatePath(file.rel_path, server, pathOpts('rel', 'controller'));
-    const root = abs.slice(0, abs.length - file.rel_path.length).replace(/\/+$/, '') || '/';
-    // Refuse to follow symlinks out of the backup root.
-    const realRoot = fs.realpathSync(root);
-    let realFile;
-    try {
-        realFile = fs.realpathSync(abs);
-    } catch (err) {
-        if (err.code === 'ENOENT') return 'missing';
-        throw err;
-    }
-    if (!realFile.startsWith(realRoot + path.sep)) throw new Error(`Refusing to delete ${abs}: resolves outside the backup root`);
-    fs.unlinkSync(realFile);
-    return 'deleted';
-}
 
 /**
  * Applies retention to one database.
- * @returns {{database:string, deleted:object[], kept:number, blocked:string|null, errors:string[]}}
+ * @returns {Promise<{database:string, deleted:object[], kept:number, blocked:string|null, errors:string[], postponed:string[]}>}
+ *   postponed: files no SQL Server could delete right now (SHARE_ACCESS=sql); they stay 'present' for the next run.
  */
 const warnedInconsistent = new Set();
 
@@ -78,8 +59,8 @@ function retentionDaysFor(db) {
 }
 
 /** dropped: a database no longer managed because it was dropped on its server; its files go once past retention, newest ones too. */
-export function applyToDatabase(db, { dryRun = false, dropped = false } = {}) {
-    const result = { database: databases.label(db), databaseId: db.id, deleted: [], kept: 0, blocked: null, errors: [], protected: [] };
+export async function applyToDatabase(db, { dryRun = false, dropped = false } = {}) {
+    const result = { database: databases.label(db), databaseId: db.id, deleted: [], kept: 0, blocked: null, errors: [], protected: [], postponed: [] };
     const release = tryAcquire(db.id, 'retention');
     if (!release) {
         result.blocked = 'skipped: a failover, reinitialization or new secondary is in progress';
@@ -105,7 +86,11 @@ export function applyToDatabase(db, { dryRun = false, dropped = false } = {}) {
                 continue;
             }
             try {
-                const outcome = deleteFile(f);
+                const outcome = await share.remove(f);
+                if (outcome === 'postponed') {
+                    result.postponed.push(f.rel_path);
+                    continue;
+                }
                 backups.markStatus(f.id, outcome);
                 result.deleted.push({ id: f.id, rel_path: f.rel_path, type: f.type, outcome });
             } catch (err) {
@@ -138,7 +123,7 @@ export async function runAll({ dryRun = false, actor = null } = {}) {
     const results = [];
     const dropped = new Set(databases.listDropped().map((d) => d.id));
     for (const db of [...databases.list(), ...databases.listDropped()]) {
-        const r = applyToDatabase(db, { dryRun, dropped: dropped.has(db.id) });
+        const r = await applyToDatabase(db, { dryRun, dropped: dropped.has(db.id) });
         results.push(r);
         if (!dryRun && r.deleted.length) {
             events.add('info', 'retention', `Retention removed ${r.deleted.length} backup file(s) of ${databases.label(db)}`, {
@@ -152,6 +137,12 @@ export async function runAll({ dryRun = false, actor = null } = {}) {
             }
         }
         for (const e of r.errors) events.add('error', 'retention', `Retention could not delete a file of ${databases.label(db)}: ${e}`, { databaseId: db.id });
+        if (r.postponed.length) {
+            events.add('warn', 'retention', `Retention could not delete ${r.postponed.length} expired backup file(s) of ${databases.label(db)} now: no SQL Server that reaches the shared backup folder is available. They are kept and the next run tries again.`, {
+                databaseId: db.id,
+                data: { files: r.postponed.slice(0, 50) },
+            });
+        }
     }
     if (!dryRun) {
         const purged = ops.purgeRoutine(new Date(Date.now() - 14 * 86400_000).toISOString());

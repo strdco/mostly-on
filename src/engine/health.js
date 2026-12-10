@@ -8,8 +8,9 @@ import { sqlErrorText } from '../sql/pool.js';
 import { publish } from '../bus.js';
 import { log } from '../log.js';
 import { MIN_MAJOR, isSupported, versionName } from '../sqlversion.js';
+import { shareAccess } from './context.js';
 
-const state = new Map(); // serverId -> { ok, checkedAt, error, info, databases, warnings, setup, volumes, volumesAt }
+const state = new Map(); // serverId -> { ok, checkedAt, error, info, databases, warnings, setup, volumes, volumesAt, share }
 // Free space on the data and log volumes changes slowly, and the limits leave room, so a health
 // check reads it only this often (and right after Mostly-On starts or the server is reachable again).
 const VOLUMES_MS = 15 * 60_000;
@@ -76,10 +77,14 @@ export async function checkServer(serverId) {
             });
             volumesAt = checkedAt;
         }
-        result = { ok: true, checkedAt, error: null, info, databases: dbs, warnings, setup, volumes, volumesAt };
+        const share = await checkShare(serverId, setup);
+        if (share?.reachable === false) {
+            warnings.push(`This SQL Server does not reach the shared backup folder ${share.root}: backups and restores here fail. Check that the folder is mounted (or the share is reachable) for SQL Server on this server.`);
+        }
+        result = { ok: true, checkedAt, error: null, info, databases: dbs, warnings, setup, volumes, volumesAt, share };
         serversRepo.recordHealth(serverId, { ok: true, ...info });
     } catch (err) {
-        result = { ok: false, checkedAt, error: sqlErrorText(err), info: prev?.info || null, databases: [], warnings: [], setup: prev?.setup ?? null, volumes: null, volumesAt: null };
+        result = { ok: false, checkedAt, error: sqlErrorText(err), info: prev?.info || null, databases: [], warnings: [], setup: prev?.setup ?? null, volumes: null, volumesAt: null, share: null };
         serversRepo.recordHealth(serverId, { ok: false, error: result.error });
     }
     state.set(serverId, result);
@@ -90,6 +95,11 @@ export async function checkServer(serverId) {
     } else if (!prev && !result.ok) {
         events.add('warn', 'server', `Server ${server.name} is unreachable: ${result.error}`, { serverId });
     }
+    const reach = (h) => (h?.ok ? (h.share?.reachable ?? null) : null);
+    if (reach(prev) !== null && reach(result) !== null && reach(prev) !== reach(result)) {
+        if (reach(result)) events.add('info', 'server', `${server.name} reaches the shared backup folder again`, { serverId });
+        else events.add('error', 'server', `${server.name} does not reach the shared backup folder ${result.share.root}`, { serverId });
+    }
     if (result.ok && result.setup && prev?.setup && prev.setup.ready !== result.setup.ready) {
         if (result.setup.ready) events.add('info', 'server', `The helper procedures on ${server.name} are ready (version ${result.setup.version})`, { serverId });
         else events.add('error', 'server', `Mostly-On cannot back up or restore on ${server.name}: ${result.setup.problems.join(' ')}`, { serverId });
@@ -98,6 +108,21 @@ export async function checkServer(serverId) {
     const setupFixed = !!(result.ok && result.setup?.ready && prev?.setup && !prev.setup.ready);
     publish('server.health', { serverId, ok: result.ok, checkedAt, setupFixed });
     return result;
+}
+
+/**
+ * SHARE_ACCESS=sql: whether the server reaches the shared backup folder
+ * ({ reachable, root, error }); null in filesystem mode or before the setup
+ * script is ready. reachable null: the check itself failed.
+ */
+async function checkShare(serverId, setup) {
+    if (shareAccess() !== 'sql' || !setup?.ready) return null;
+    try {
+        const r = await inspect.shareCheck(serverId);
+        return { reachable: !!r?.reachable, root: r?.backup_root ?? null, error: null };
+    } catch (err) {
+        return { reachable: null, root: null, error: sqlErrorText(err) };
+    }
 }
 
 export async function checkAll() {
