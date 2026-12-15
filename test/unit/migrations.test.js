@@ -5,8 +5,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { openDb, closeDb, CatalogVersionError } from '../../src/store/db.js';
+
+// fileURLToPath, not new URL(...).pathname: on Windows the pathname is
+// "/C:/...", which path.join turns into "C:\C:\...".
+const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../src/store/migrations');
 
 const V1 = `
 CREATE TABLE parents (id integer PRIMARY KEY, name text NOT NULL) STRICT;
@@ -140,7 +145,7 @@ test('a migration that leaves broken references is rolled back', () => {
 });
 
 test('010: the databases table loses its UNIQUE name, and every row that refers to it survives', () => {
-    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const real = MIGRATIONS_DIR;
     const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
     const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
     const s = scratch(upTo(9));
@@ -186,7 +191,7 @@ test('010: the databases table loses its UNIQUE name, and every row that refers 
 });
 
 test('011: databases stopped before automatic management count as stopped by a person', () => {
-    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const real = MIGRATIONS_DIR;
     const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
     const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
     const s = scratch(upTo(10));
@@ -209,7 +214,7 @@ test('011: databases stopped before automatic management count as stopped by a p
 });
 
 test('013: schedules follow the defaults, except ones edited on the database page since it was last managed', () => {
-    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const real = MIGRATIONS_DIR;
     const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
     const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
     const s = scratch(upTo(12));
@@ -245,7 +250,7 @@ test('013: schedules follow the defaults, except ones edited on the database pag
 });
 
 test('015: operations keep their rows and accept the status stopped; jobs belong to a database', () => {
-    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const real = MIGRATIONS_DIR;
     const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
     const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
     const s = scratch(upTo(14));
@@ -273,7 +278,7 @@ test('015: operations keep their rows and accept the status stopped; jobs belong
 });
 
 test('016: "Does not need backup" marks belong to a server, with a known reason', () => {
-    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const real = MIGRATIONS_DIR;
     const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
     const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
     const s = scratch(upTo(15));
@@ -300,7 +305,7 @@ test('016: "Does not need backup" marks belong to a server, with a known reason'
 });
 
 test('017: test restores belong to a database, run on a known server, and go with the database', () => {
-    const real = path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/store/migrations');
+    const real = MIGRATIONS_DIR;
     const all = fs.readdirSync(real).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
     const upTo = (n) => Object.fromEntries(all.filter((f) => Number(f.slice(0, 3)) <= n).map((f) => [f, fs.readFileSync(path.join(real, f), 'utf8')]));
     const s = scratch(upTo(16));
