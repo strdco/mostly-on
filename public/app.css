@@ -935,6 +935,9 @@ details.more > summary:focus-visible { outline: 2px solid var(--accent); outline
 }
 .settings-card > h2 { margin: 0; }
 .settings-card > p { margin: 0; }
+/* The webhook panel (also on a server's page) in a card: sized like the card's intro and fields. */
+.settings-card .webhook-panel > p { font-size: 0.8rem; }
+.settings-card .webhook-panel > .kv { font-size: 0.9rem; }
 /* The form fills the card, so each card's Save sits at its bottom edge. */
 .card-form { display: flex; flex-direction: column; gap: 0.75rem; flex: 1; }
 .card-form > .actions { margin-block: auto 0; }
