@@ -52,7 +52,7 @@ function statusLine(d, what) {
  * the resource is checked, for the dialog (text, or a function giving it). Returns { el, load }.
  */
 export function webhookPanel({ apiPath, what, waitHint = '' }) {
-    const el = h('div.stack-tight');
+    const el = h('div.stack-tight.webhook-panel');
     let data = null;
 
     async function load() {
