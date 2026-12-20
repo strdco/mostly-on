@@ -38,10 +38,12 @@ import { operationRoutes } from './http/routes/operations.js';
 import { alertRoutes } from './http/routes/alerts.js';
 import { userRoutes } from './http/routes/users.js';
 import { jobRoutes } from './http/routes/jobs.js';
+import { webhookRoutes } from './http/routes/webhooks.js';
 import * as P from './sql/privileged.js';
 import * as notifier from './notify/notifier.js';
 import { createPushover } from './notify/pushover.js';
 import * as alerts from './notify/alerts.js';
+import * as webhooks from './notify/webhooks.js';
 import * as stallWatch from './stall-watch.js';
 
 let cfg;
@@ -90,6 +92,7 @@ restoreLoop.start();
 notifier.register(createPushover(cfg.pushover));
 if (!notifier.anyConfigured()) log.warn('No notification channel configured (PUSHOVER_APP_TOKEN, PUSHOVER_USER_KEY); alerts are only shown in the dashboard');
 alerts.start();
+webhooks.start(); // calls a webhook when a server or the backup share has been unreachable for a while
 await jobs.start(); // after the notifier: a run a restart cut off may send its alert
 testRestores.start(); // after reconcile: runs a restart cut off are marked interrupted, and their copies dropped later
 sqlUpdates.start(); // which SQL Server builds are the latest, once a day (best effort)
@@ -106,6 +109,7 @@ const server = createHttpServer(cfg, (router) => {
     alertRoutes(router, deps);
     userRoutes(router, deps);
     jobRoutes(router, deps);
+    webhookRoutes(router, deps);
 });
 
 server.listen(cfg.port, cfg.host, () => {
@@ -119,6 +123,7 @@ async function shutdown(signal) {
     log.info('Shutting down', { signal });
     stallWatch.stop();
     alerts.stop();
+    webhooks.stop();
     scheduler.stop();
     jobs.stop();
     testRestores.stop();

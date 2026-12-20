@@ -116,6 +116,22 @@ export async function remove(file) {
     return 'deleted';
 }
 
+/**
+ * Whether the controller sees the share at a controller path (engine/disk-space.js),
+ * and not an empty folder in its place: a share that failed to mount leaves its
+ * empty mount point. So, as with SHARE_ACCESS=sql (share/sql.js seesShare), it
+ * must also see one of the folders Mostly-On wrote backups to most recently
+ * (probes: relative paths of backup files). With no backups yet, the folder
+ * existing is enough. Returns { sees, missing }.
+ */
+export async function seesShare(controllerRoot, probes) {
+    if (!(await pathExists(controllerRoot))) return { sees: false, missing: null };
+    for (const rel of probes) {
+        if (await pathExists(path.posix.join(controllerRoot, path.posix.dirname(rel)))) return { sees: true, missing: null };
+    }
+    return probes.length ? { sees: false, missing: path.posix.dirname(probes[0]) } : { sees: true, missing: null };
+}
+
 /** Size and free space of the filesystem holding a controller path (engine/disk-space.js). */
 export async function freeSpace(controllerRoot) {
     const s = await fs.promises.statfs(controllerRoot);

@@ -11,6 +11,7 @@ SQL Server Express Edition has no SQL Server Agent, and for anything less than E
 - **Failing over** your databases to a secondary replica if the primary server needs maintenance or has failed, directly from the dashboard.
 - **Test restores**: on a schedule, restoring your newest backups on another server to prove they work, timing it, and optionally checking the copy for corruption.
 - **Alerting** (using [Pushover](https://pushover.net/)) when a managed server goes down or something needs your attention.
+- **Webhooks**: calling a URL of your choice when a server or the backup share has been unreachable for a while, for example to start an automation.
 - **Running jobs**: scheduled T-SQL tasks, following the primary replica on failovers.
 
 > [!IMPORTANT]
@@ -40,6 +41,7 @@ SQL Server Express Edition has no SQL Server Agent, and for anything less than E
 - [Failover, step by step](#failover-step-by-step)
 - [Test restores](#test-restores)
 - [Jobs](#jobs)
+- [Webhooks](#webhooks)
 - [Upgrading](#upgrading-mostly-on)
 - [Development and tests](#development-and-tests)
 - [Known limitations](#known-limitations)
@@ -425,6 +427,56 @@ Mostly-On can function as a simple scheduler for T-SQL jobs. The **Jobs** page l
 - **Times** of daily and weekly jobs are in the controller's time zone (`TZ`), same as with backup schedules.
 
 Jobs use connections of their own, and don't count toward a server's limit of concurrent backups and restores.
+
+---
+
+## Webhooks
+
+A webhook is a URL that Mostly-On calls when something is down, so that another system can act on it: start an automation, open an incident, or post in a chat. Each server can have one (on its page, **Webhook when unreachable**), and so can the backup share (**Settings**, **Notifications**). Without one, nothing is called.
+
+- **When it is called.** A server's webhook is called when Mostly-On cannot connect to the server. The backup share's is called when the share cannot be seen:
+  - with `SHARE_ACCESS=filesystem`, when Mostly-On does not see the shared folder, or sees only an empty folder where the share should be mounted (it looks for the folders it has written backups to);
+  - with `SHARE_ACCESS=sql`, when no SQL Server sees it, while at least one could check. When one server loses the share and another still sees it, that is a problem of that server, and it raises its own alert. When no server can be reached, nobody can tell whether the share is up, so only the servers' webhooks are called.
+- **The wait.** The resource must have been unreachable for the webhook's wait time (2 minutes by default) before Mostly-On calls it, so a short network blip doesn't trigger it. Servers are checked every 30 seconds (**Settings**, **Servers**) and the share every minute, so the call can come that much later.
+- **Once per outage.** Mostly-On calls the webhook once. It is called again only after the resource has been seen up again and then goes down again. A restart of Mostly-On during an outage does not call it again. A call that fails (no answer, or an answer other than 2xx) is not retried: it shows on the **Activity** page and on the webhook, so make sure you've tested it.
+- **The request is fixed.** You set the method, the URL, the headers and the body, and Mostly-On sends them exactly as they are, with no placeholders filled in. A body that is JSON is sent as `application/json`, unless you set a `Content-Type` header.
+- **Headers are secret.** Header values often hold a token, so they are stored encrypted (with `SECRET_KEY`) and never shown again, like a server's password. To change one, enter all of them again. If you change the URL, you have to enter the headers again too, so a stored token is only ever sent to the URL it was entered for. The URL and the body are shown to everyone who can sign in: don't put secrets there if you can put them in a header.
+- **Send test** calls the webhook right away, exactly as an outage would, so whatever it starts will run.
+
+Every call, and every time a resource comes back after its webhook was called, is listed on the **Activity** page.
+
+### Examples
+
+Start a GitHub Actions workflow that has a `workflow_dispatch` trigger, using a fine-grained personal access token with **Actions: Read and write** on that repository:
+
+```
+POST https://api.github.com/repos/OWNER/REPO/actions/workflows/WORKFLOW.yml/dispatches
+
+Authorization: Bearer github_pat_…
+Accept: application/vnd.github+json
+X-GitHub-Api-Version: 2022-11-28
+
+{"ref": "main"}
+```
+
+GitHub answers `204 No Content` when the workflow has been started.
+
+Open an incident in PagerDuty (Events API v2):
+
+```
+POST https://events.pagerduty.com/v2/enqueue
+
+{"routing_key": "…", "event_action": "trigger",
+ "payload": {"summary": "SQL Server sql1 is unreachable", "source": "mostly-on", "severity": "critical"}}
+```
+
+Post in a Slack channel through an incoming webhook (here the URL itself is the secret):
+
+```
+POST https://hooks.slack.com/services/…
+
+{"text": "Mostly-On cannot reach sql1"}
+```
 
 ---
 

@@ -6,6 +6,7 @@ import { h, clear, toast, timeTag, tabs } from '../dom.js';
 import { get, post, put } from '../api.js';
 import { scheduleDialog, describeSchedule } from './schedule.js';
 import { retentionProblem } from './retention.js';
+import { webhookPanel } from './webhook.js';
 
 /*
  * Card fields:
@@ -91,7 +92,7 @@ const CARDS = [
 
 /** The tabs, and their cards in order ('schedules' is the Default schedules card). */
 const TABS = [
-    { id: 'notifications', label: 'Notifications', cards: ['alerts'] },
+    { id: 'notifications', label: 'Notifications', cards: ['alerts', 'shareWebhook'] },
     { id: 'backups', label: 'Backups', cards: ['schedules', 'retention', 'msdb'] },
     { id: 'servers', label: 'Servers', cards: ['monitoring', 'load'] },
 ];
@@ -173,6 +174,7 @@ function settingsCard(card, values, extra = null) {
 export function settingsView(tab) {
     let channelBox;
     let schedulesBox;
+    let shareWebhook;
 
     async function loadChannels() {
         const d = await get('/api/notifications');
@@ -262,7 +264,8 @@ export function settingsView(tab) {
 
     return {
         async render(el) {
-            const [values, use] = await Promise.all([get('/api/settings'), scheduleUse()]);
+            const [values, use, info] = await Promise.all([get('/api/settings'), scheduleUse(), get('/api/info').catch(() => ({}))]);
+            const sqlShare = info.shareAccess === 'sql';
             channelBox = h('div.stack-tight');
             schedulesBox = h('div');
             const cards = Object.fromEntries(CARDS.map((c) => [c.id, settingsCard(c, values, c.top === 'channels' ? channelBox : null)]));
@@ -278,6 +281,25 @@ export function settingsView(tab) {
                 ),
                 schedulesBox,
             );
+            shareWebhook = webhookPanel({
+                apiPath: '/api/share/webhook',
+                what: () => 'the backup share',
+                waitHint: sqlShare
+                    ? `The servers look at the share with every health check (every ${values['health.interval_seconds']} seconds), so the call can come up to that much later.`
+                    : 'Mostly-On looks at the share once a minute, so the call can come up to a minute later.',
+            });
+            cards.shareWebhook = h(
+                'section.settings-card',
+                { 'aria-labelledby': 'h-share-webhook' },
+                h('h2', { id: 'h-share-webhook' }, 'Webhook when the backup share is unreachable'),
+                h(
+                    'p.muted.small',
+                    sqlShare
+                        ? 'Unreachable means that no SQL Server sees the shared backup folder, while at least one could check. A server that cannot be reached has its own webhook, on its page.'
+                        : `Unreachable means that Mostly-On does not see the shared backup folder (${info.backupRoot ?? 'BACKUP_ROOT'}), or sees only an empty folder where the share should be mounted. Each server's own webhook is on its page.`,
+                ),
+                shareWebhook.el,
+            );
             el.append(
                 h('h1', 'Settings'),
                 h('p.muted', 'Each box saves on its own.'),
@@ -290,7 +312,10 @@ export function settingsView(tab) {
                 }),
             );
             renderSchedules(values, use);
-            await loadChannels();
+            await Promise.all([loadChannels(), shareWebhook.load().catch(() => {})]);
+        },
+        onEvent(evt) {
+            if (evt.type === 'webhook.changed') shareWebhook?.load().catch(() => {});
         },
     };
 }
