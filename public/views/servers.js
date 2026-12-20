@@ -3,6 +3,7 @@ import { get, post, put, del } from '../api.js';
 import { stateText, stateBadge, chainBadge, patchBadge } from './overview.js';
 import { spaceLevel, spaceText, spaceShort, SPACE_RULE } from './space.js';
 import { historyPanel } from './activity.js';
+import { webhookPanel } from './webhook.js';
 
 /** host:port, or host\INSTANCE for a named instance. */
 export function serverAddress(s) {
@@ -620,6 +621,13 @@ export function serverDetailView(id) {
     let timer;
     // Made once: it keeps its "Show" choice and the pages it loaded across re-renders, and follows live updates itself.
     const history = historyPanel({ view: { serverId: id }, pageSize: 20 });
+    let serverName = `server #${id}`;
+    let checkEvery = 30;
+    const webhook = webhookPanel({
+        apiPath: `/api/servers/${id}/webhook`,
+        what: () => serverName,
+        waitHint: () => `Mostly-On checks each server every ${checkEvery} seconds (Settings, Servers), so the call can come up to that much later.`,
+    });
     async function load() {
         const [s, roles, info, servers, settings] = await Promise.all([
             get(`/api/servers/${id}`),
@@ -629,6 +637,8 @@ export function serverDetailView(id) {
             get('/api/settings').catch(() => ({})),
         ]);
         const dropAfter = settings['auto_manage.drop_after_minutes'] ?? 30;
+        serverName = s.name;
+        checkEvery = settings['health.interval_seconds'] ?? checkEvery;
         if (s.removed_at) {
             clear(root).append(
                 h('h1', `Server ${s.name}`),
@@ -700,6 +710,8 @@ export function serverDetailView(id) {
                 hh?.setup?.login ? h('p.muted', `Mostly-On uses an unprivileged service login. The configured login is "${hh.setup.login}".`) : null,
                 h('p', h(hh?.setup?.ready ? 'a.button' : 'a.button.primary', { href: `/api/servers/${id}/setup-script`, download: '' }, 'Download setup script')),
             ),
+            h('h2', 'Webhook when unreachable'),
+            h('section.panel', webhook.el),
             h('h2', 'Disk space'),
             diskSpaceSection(hh),
             h('h2', 'Databases on this server'),
@@ -714,9 +726,11 @@ export function serverDetailView(id) {
             root = h('div');
             el.append(root);
             await Promise.all([load(), history.load()]);
+            await webhook.load().catch(() => {});
         },
         onEvent(evt) {
             history.onEvent(evt);
+            if (evt.type === 'webhook.changed') webhook.load().catch(() => {});
             if (evt.type !== 'server.health' || evt.payload.serverId !== id) return;
             clearTimeout(timer);
             timer = setTimeout(load, 300);
