@@ -39,6 +39,21 @@ export function spaceShort(v) {
     return `${formatBytes(v.free)} free (${pct(v)})`;
 }
 
+/**
+ * A database's size, readable at a glance: whole MB up to 1500 MB, GB with
+ * one decimal up to 1200 GB, then TB with two ("812 MB", "34.5 GB", "1.27 TB").
+ * Binary units, as SQL Server counts them. Empty when unknown.
+ */
+export function dbSize(bytes) {
+    if (bytes == null || !Number.isFinite(Number(bytes))) return '';
+    const mb = Number(bytes) / 1024 ** 2;
+    if (mb > 0 && mb < 0.5) return '< 1 MB';
+    if (mb < 1500) return `${Math.round(mb)} MB`;
+    const gb = mb / 1024;
+    if (gb < 1200) return `${gb.toFixed(1)} GB`;
+    return `${(gb / 1024).toFixed(2)} TB`;
+}
+
 /** The limits in words, for tooltips. */
 export const SPACE_RULE =
     'Amber below 10 GB or 10% free, whichever is larger, and red below 2 GB or 5% free (on a small volume: below half and a quarter free).';

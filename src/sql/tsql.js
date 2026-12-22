@@ -76,12 +76,17 @@ SELECT d.name,
        CONVERT(char(36), drs.recovery_fork_guid) AS recovery_fork_guid,
        CAST(drs.last_log_backup_lsn AS varchar(25)) AS last_log_backup_lsn,
        CAST(files.redo_start_lsn AS varchar(25)) AS redo_start_lsn,
-       files.redo_start_fork_guid
+       files.redo_start_fork_guid,
+       files.data_bytes,
+       files.log_bytes
 FROM sys.databases AS d
 LEFT JOIN sys.database_recovery_status AS drs ON drs.database_id=d.database_id
 OUTER APPLY (
     SELECT MIN(CASE WHEN mf.type=0 THEN mf.redo_start_lsn END) AS redo_start_lsn,
-           MIN(CASE WHEN mf.type=0 AND mf.file_id=1 THEN CONVERT(char(36), mf.redo_start_fork_guid) END) AS redo_start_fork_guid
+           MIN(CASE WHEN mf.type=0 AND mf.file_id=1 THEN CONVERT(char(36), mf.redo_start_fork_guid) END) AS redo_start_fork_guid,
+           -- Allocated file sizes (size is in 8 KB pages), not the space used inside them.
+           SUM(CASE WHEN mf.type=0 THEN CAST(mf.size AS bigint)*8192 END) AS data_bytes,
+           SUM(CASE WHEN mf.type=1 THEN CAST(mf.size AS bigint)*8192 END) AS log_bytes
     FROM sys.master_files AS mf
     WHERE mf.database_id=d.database_id
     ) AS files

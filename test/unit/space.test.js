@@ -3,7 +3,7 @@
 // volume never above half (amber) and a quarter (red) of it free.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spaceLimits, spaceLevel, spaceText, spaceShort } from '../../public/views/space.js';
+import { spaceLimits, spaceLevel, spaceText, spaceShort, dbSize } from '../../public/views/space.js';
 
 const GB = 1024 ** 3;
 const limits = (totalGb) => {
@@ -45,4 +45,24 @@ test('unknown space has no level', () => {
 test('in words', () => {
     assert.equal(spaceText({ total: 100 * GB, free: 8.2 * GB }), '8.2 GB free of 100 GB (8%)');
     assert.equal(spaceShort({ total: 1000 * GB, free: 3 * GB }), '3.0 GB free (0.3%)');
+});
+
+test('database sizes: whole MB, then GB with one decimal, then TB with two', () => {
+    const MB = 1024 ** 2;
+    const TB = 1024 ** 4;
+    assert.equal(dbSize(8 * MB), '8 MB');
+    assert.equal(dbSize(812.4 * MB), '812 MB');
+    assert.equal(dbSize(1499 * MB), '1499 MB');
+    assert.equal(dbSize(1500 * MB), '1.5 GB');
+    assert.equal(dbSize(34.56 * GB), '34.6 GB');
+    assert.equal(dbSize(1199.9 * GB), '1199.9 GB');
+    assert.equal(dbSize(1200 * GB), '1.17 TB');
+    assert.equal(dbSize(2.5 * TB), '2.50 TB');
+});
+
+test('database sizes: tiny and unknown', () => {
+    assert.equal(dbSize(0), '0 MB');
+    assert.equal(dbSize(504 * 1024), '< 1 MB');
+    assert.equal(dbSize(null), '');
+    assert.equal(dbSize(undefined), '');
 });
