@@ -264,6 +264,14 @@ test('schedules follow the default until edited on the database; Use default fol
     schedules.applyDefaults(['DIFF']);
     assert.deepEqual([diff(one.id).enabled, diff(one.id).next_run_at], [false, null]);
 
+    // FULL and LOG defaults can be switched off too; a database with its own LOG schedule keeps it.
+    schedules.update(two.id, 'LOG', { enabled: 1, kind: 'interval', interval_minutes: 15, at_time: null, weekday: null });
+    settings.set('schedule.default_log', { kind: 'interval', interval_minutes: 5, enabled: false });
+    assert.deepEqual(schedules.applyDefaults(['LOG']), { LOG: [one.id] });
+    assert.deepEqual([schedules.get(one.id, 'LOG').enabled, schedules.get(one.id, 'LOG').next_run_at], [false, null]);
+    assert.equal(schedules.get(two.id, 'LOG').enabled, true);
+    assert.ok(!schedules.due(new Date(Date.now() + 86_400_000)).some((r) => r.database_id === one.id && r.backup_type === 'LOG'));
+
     assert.deepEqual(schedules.defaultUse().DIFF, { follows: 1, own: [{ id: two.id, name: 'Two' }] });
 
     // Use default: Two follows the default again.

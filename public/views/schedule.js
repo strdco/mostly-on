@@ -72,12 +72,13 @@ export function scheduleFields({ schedule: s, kinds = ['interval', 'daily', 'wee
 }
 
 /**
- * Opens the editor. `note`: a line above the fields (what saving does). `kinds`: as for scheduleFields.
+ * Opens the editor. `note`: a line above the fields (what saving does). `kinds`, `withEnabled`,
+ * `enabledHint`: as for scheduleFields.
  * `onSubmit` gets { enabled?, kind, interval_minutes, at_time, weekday, every_days, start_date }
  * with only the fields that apply to the chosen kind.
  */
-export function scheduleDialog({ title, schedule, kinds, withEnabled = true, note = null, onSubmit }) {
-    const f = scheduleFields({ schedule, kinds, withEnabled });
+export function scheduleDialog({ title, schedule, kinds, withEnabled = true, enabledHint = null, note = null, onSubmit }) {
+    const f = scheduleFields({ schedule, kinds, withEnabled, enabledHint });
     return formDialog({
         title,
         fields: [note ? h('p.small.muted', note) : null, f.enabled, ...f.fields],

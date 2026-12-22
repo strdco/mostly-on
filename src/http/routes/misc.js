@@ -14,21 +14,21 @@ import { applyDefault as applyTestDefault, KINDS as TEST_KINDS } from '../../eng
 import { checkAllRetention, globalRetention } from '../../engine/retention-rules.js';
 
 /**
- * A default schedule as stored. Only the DIFF default has an on/off switch
- * (FULL and LOG backups are never optional); when the request leaves it out,
- * the stored value stays (a value stored before the switch existed is on).
+ * A default schedule as stored, with its on/off switch (`enabled`); when the
+ * request leaves the switch out, the stored value stays (a value stored before
+ * the switch existed is on). Switched off, the databases that follow the
+ * default do not run it on a schedule; those with their own schedule do.
  * The TEST default (test restores) is daily, weekly or every N days from a start date.
  */
 export function defaultScheduleValue(key, v, previous) {
     if (v === null || typeof v !== 'object') throw new Error(`Setting ${key} must be a schedule`);
+    const enabled = typeof v.enabled === 'boolean' ? v.enabled : previous?.enabled !== false;
     if (key === 'schedule.default_test') {
         const t = validateSchedule({ ...v, enabled: true }, { kinds: TEST_KINDS });
-        return { kind: t.kind, at_time: t.at_time, weekday: t.weekday, ...(t.kind === 'days' ? { every_days: t.every_days, start_date: t.start_date } : {}) };
+        return { kind: t.kind, at_time: t.at_time, weekday: t.weekday, ...(t.kind === 'days' ? { every_days: t.every_days, start_date: t.start_date } : {}), enabled };
     }
     const s = validateSchedule({ ...v, enabled: true });
-    const out = { kind: s.kind, interval_minutes: s.interval_minutes, at_time: s.at_time, weekday: s.weekday };
-    if (key === 'schedule.default_diff') out.enabled = typeof v.enabled === 'boolean' ? v.enabled : previous?.enabled !== false;
-    return out;
+    return { kind: s.kind, interval_minutes: s.interval_minutes, at_time: s.at_time, weekday: s.weekday, enabled };
 }
 
 export function miscRoutes(router, { cfg }) {

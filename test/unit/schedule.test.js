@@ -47,13 +47,16 @@ test('a scheduled backup that does not apply right now moves on quietly; a failu
     assert.equal(fail.nextRunAt.toISOString(), '2026-11-20T10:02:00.000Z');
 });
 
-test('default schedules as stored: only the DIFF default can be off', async () => {
+test('default schedules as stored: every default can be off', async () => {
     const { defaultScheduleValue } = await import('../../src/http/routes/misc.js');
     const daily = { kind: 'daily', at_time: '01:30' };
     assert.deepEqual(defaultScheduleValue('schedule.default_diff', { ...daily, enabled: false }, {}), { kind: 'daily', interval_minutes: null, at_time: '01:30', weekday: null, enabled: false });
     assert.equal(defaultScheduleValue('schedule.default_diff', daily, { enabled: false }).enabled, false, 'left out: stays as it was');
     assert.equal(defaultScheduleValue('schedule.default_diff', daily, { kind: 'daily' }).enabled, true, 'stored before the switch existed: on');
-    assert.equal('enabled' in defaultScheduleValue('schedule.default_log', { kind: 'interval', interval_minutes: 5, enabled: false }, {}), false, 'FULL and LOG are never optional');
+    assert.equal(defaultScheduleValue('schedule.default_log', { kind: 'interval', interval_minutes: 5, enabled: false }, {}).enabled, false);
+    assert.equal(defaultScheduleValue('schedule.default_full', { kind: 'weekly', weekday: 0, at_time: '01:00', enabled: false }, {}).enabled, false);
+    assert.equal(defaultScheduleValue('schedule.default_test', { ...daily, enabled: false }, {}).enabled, false);
+    assert.equal(defaultScheduleValue('schedule.default_full', { kind: 'weekly', weekday: 0, at_time: '01:00' }, undefined).enabled, true, 'nothing stored yet: on');
     assert.throws(() => defaultScheduleValue('schedule.default_full', null, {}), /must be a schedule/);
 });
 

@@ -4,6 +4,9 @@
 //   database's primary, and a schedule (daily, weekly or every N days from a
 //   start date): the TEST default in Settings, or one of its own. A failover
 //   onto that server moves the test restores to the former primary.
+// - The TEST default can be switched off: then the databases that follow it
+//   are not tested on a schedule (those with their own schedule are), and
+//   "Test now" still works.
 // - Never two test restores at a time on one server, so the times they report
 //   are comparable. A test that comes due while another runs on its server
 //   waits its turn, however long that takes.
@@ -71,7 +74,7 @@ export function serverProblem(db, server) {
     return null;
 }
 
-/** The TEST default in Settings: { kind, at_time, weekday?, every_days?, start_date? }. */
+/** The TEST default in Settings: { kind, at_time, weekday?, every_days?, start_date?, enabled? }. */
 export function defaultSchedule() {
     return settings.get('schedule.default_test');
 }
@@ -109,9 +112,11 @@ export function validateTestSchedule(input, db) {
 export function saveSchedule(databaseId, input, { actor = null, now = new Date() } = {}) {
     const db = managedDb(databaseId);
     const v = validateTestSchedule(input ?? {}, db);
-    const saved = testRestores.setSchedule(db.id, { ...v, next_run_at: v.enabled ? nextRun(v, now).toISOString() : null });
+    const defaultOff = v.follows_default && !testRestores.defaultOn();
+    const saved = testRestores.setSchedule(db.id, { ...v, next_run_at: v.enabled && !defaultOff ? nextRun(v, now).toISOString() : null });
     const text = v.enabled
-        ? `Test restores of ${dbLabel(db)}: ${describe(v)}${v.follows_default ? ' (the default)' : ''} on ${saved.server_name}${v.checkdb ? ', with CHECKDB' : ''}`
+        ? `Test restores of ${dbLabel(db)}: ${describe(v)}${v.follows_default ? ' (the default)' : ''} on ${saved.server_name}${v.checkdb ? ', with CHECKDB' : ''}` +
+          (defaultOff ? ', not run while the default TEST schedule is disabled' : '')
         : `Test restores of ${dbLabel(db)} are off`;
     events.add('info', 'test_restore', text, { databaseId: db.id, data: v, actor });
     publish('database.changed', { databaseId: db.id });
@@ -123,9 +128,12 @@ export function saveSchedule(databaseId, input, { actor = null, now = new Date()
  * it is saved in Settings, and at start), and says so in the event log.
  */
 export function applyDefault({ actor = null, now = new Date() } = {}) {
-    const ids = testRestores.applyDefault(defaultSchedule(), (v) => nextRun(v, now).toISOString());
+    const d = defaultSchedule();
+    const ids = testRestores.applyDefault(d, (v) => nextRun(v, now).toISOString());
     if (ids.length) {
-        events.add('info', 'test_restore', `Changed the test restore schedule of ${ids.length === 1 ? '1 database' : `${ids.length} databases`} to the default`, {
+        const count = ids.length === 1 ? '1 database' : `${ids.length} databases`;
+        const text = d.enabled === false ? `The default TEST schedule is disabled: no scheduled test restores of the ${count} that follow it` : `Changed the test restore schedule of ${count} to the default`;
+        events.add('info', 'test_restore', text, {
             data: { databaseIds: ids },
             actor,
         });
@@ -195,13 +203,13 @@ export function tick(now = new Date()) {
     for (const [databaseId, entry] of [...queue].sort((a, b) => a[1].dueAt - b[1].dueAt)) {
         const cfg = testRestores.getSchedule(databaseId);
         const db = databases.get(databaseId);
-        if (!cfg?.server_id || db?.status !== 'managed' || (entry.trigger === 'schedule' && !cfg.enabled)) {
+        if (!cfg?.server_id || db?.status !== 'managed' || (entry.trigger === 'schedule' && !cfg.scheduled)) {
             queue.delete(databaseId);
             continue;
         }
         if (busy.has(cfg.server_id) || [...busy.values()].some((b) => b.databaseId === databaseId)) continue;
         queue.delete(databaseId);
-        if (cfg.enabled && cfg.next_run_at && Date.parse(cfg.next_run_at) <= now.getTime()) {
+        if (cfg.scheduled && cfg.next_run_at && Date.parse(cfg.next_run_at) <= now.getTime()) {
             testRestores.setNextRun(databaseId, nextRun(cfg, now).toISOString());
         }
         begin(databaseId, cfg.server_id, entry);

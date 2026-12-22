@@ -256,5 +256,48 @@ test('the TEST default in Settings: followed unless a database has its own, and 
     // As stored: only the test restore kinds, and a start date for "every N days".
     assert.throws(() => defaultScheduleValue('schedule.default_test', { kind: 'interval', interval_minutes: 5 }), /kind must be daily, weekly or days/);
     assert.throws(() => defaultScheduleValue('schedule.default_test', { kind: 'days', every_days: 14, at_time: '02:30' }), /start_date/);
-    assert.deepEqual(defaultScheduleValue('schedule.default_test', { kind: 'daily', at_time: '04:00', every_days: 3 }), { kind: 'daily', at_time: '04:00', weekday: null });
+    assert.deepEqual(defaultScheduleValue('schedule.default_test', { kind: 'daily', at_time: '04:00', every_days: 3 }), { kind: 'daily', at_time: '04:00', weekday: null, enabled: true });
+});
+
+test('the TEST default switched off: its followers are not tested on a schedule, those with their own are, and Test now still works', async () => {
+    const { defaultScheduleValue } = await import('../../src/http/routes/misc.js');
+    const settings = await import('../../src/store/repos/settings.js');
+    const setDefault = (v) => settings.set('schedule.default_test', defaultScheduleValue('schedule.default_test', v, settings.get('schedule.default_test')));
+    testRestores.saveSchedule(sales.id, { enabled: true, follows_default: true, server_id: s3.id, checkdb: true });
+    testRestores.saveSchedule(billing.id, { enabled: true, follows_default: false, kind: 'daily', at_time: '01:00', server_id: s2.id });
+
+    setDefault({ kind: 'weekly', weekday: 0, at_time: '03:00', enabled: false });
+    assert.deepEqual(testRestores.applyDefault(), [sales.id]);
+    assert.match(testEvents()[0], /The default TEST schedule is disabled: no scheduled test restores of the 1 database that follow it/);
+    const s = testRestoresRepo.getSchedule(sales.id);
+    assert.deepEqual([s.enabled, s.scheduled, s.next_run_at], [true, false, null], 'still switched on for the database, but not scheduled');
+    assert.equal(testRestoresRepo.getSchedule(billing.id).scheduled, true, 'its own schedule: unaffected');
+    assert.deepEqual(testRestores.applyDefault(), [], 'nothing left to change');
+
+    // Never due, even with a next run left over; Billing, with its own schedule, still runs.
+    const now = new Date();
+    testRestoresRepo.setNextRun(sales.id, new Date(now.getTime() - MIN).toISOString());
+    testRestoresRepo.setNextRun(billing.id, new Date(now.getTime() - MIN).toISOString());
+    assert.deepEqual(testRestoresRepo.due(now).map((r) => r.database_id), [billing.id]);
+    testRestores.tick(now);
+    assert.deepEqual(started.map((r) => r.databaseId), [billing.id]);
+
+    // Saving the database's settings while the default is off: on, but no next run.
+    testRestores.saveSchedule(sales.id, { enabled: true, follows_default: true, server_id: s3.id, checkdb: true });
+    assert.equal(testRestoresRepo.getSchedule(sales.id).next_run_at, null);
+    assert.match(testEvents()[0], /not run while the default TEST schedule is disabled/);
+
+    // Test now still works.
+    testRestores.runNow(sales.id);
+    assert.deepEqual(started.map((r) => r.databaseId), [billing.id, sales.id]);
+
+    // Switched on again: a next run, and scheduled.
+    setDefault({ kind: 'weekly', weekday: 0, at_time: '03:00' });
+    assert.equal(settings.get('schedule.default_test').enabled, false, 'left out: stays off');
+    setDefault({ kind: 'weekly', weekday: 0, at_time: '03:00', enabled: true });
+    assert.deepEqual(testRestores.applyDefault(), [sales.id]);
+    assert.match(testEvents()[0], /Changed the test restore schedule of 1 database to the default/);
+    const on = testRestoresRepo.getSchedule(sales.id);
+    assert.equal(on.scheduled, true);
+    assert.ok(new Date(on.next_run_at) > now);
 });
