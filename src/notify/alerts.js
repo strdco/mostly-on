@@ -280,7 +280,7 @@ export function collectConditions() {
     }
 
     for (const db of databases.list()) {
-        if (!testRestores.getSchedule(db.id)?.enabled || pendingDrop(db.id)) continue;
+        if (!testRestores.getSchedule(db.id)?.scheduled || pendingDrop(db.id)) continue; // off, or following a disabled default
         const run = testRestores.latestFinished(db.id);
         const c = run && testRestoreCondition(db, run, databases.primaryOf(db.id)?.server_name);
         if (c) add({ ...c, key: `test_restore:${db.id}`, databaseId: db.id, serverId: run.server_id, link: link.db(db.id) });

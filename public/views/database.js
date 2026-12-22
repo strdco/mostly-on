@@ -126,6 +126,13 @@ function testScheduleCell(db, choices) {
     const s = db.test_restore.schedule;
     if (!choices.length) return h('span.muted', 'Test restore cannot run on the primary server.');
     if (!s?.enabled) return tipBadge('off', '', TEST_OFF_HELP);
+    if (!s.scheduled) {
+        return [
+            `${shortTestSchedule(s)} on ${s.server_name}`,
+            ' ',
+            tipBadge('default disabled', '', 'Follows the default TEST schedule in Settings, which is disabled: no test restores run on a schedule until it is switched on again, or until this database gets its own. Test now still works.'),
+        ];
+    }
     return [
         `${shortTestSchedule(s)} on ${s.server_name}`,
         s.checkdb ? [' ', tipBadge('CHECKDB', '', 'Each test restore is checked for corruption with DBCC CHECKDB.')] : null,
@@ -1169,7 +1176,7 @@ export function databaseView(id) {
                                   ? [timeTag(s.last_run_at), ' ', badge(s.last_status, s.last_status.startsWith('ok') ? 'ok' : s.last_status.startsWith('skipped') ? '' : 'err')]
                                   : '–',
                     },
-                    { label: 'Next run', cell: (s) => (s.test ? (db.test_restore.schedule?.enabled ? timeTag(db.test_restore.schedule.next_run_at) : '–') : timeTag(s.next_run_at)) },
+                    { label: 'Next run', cell: (s) => (s.test ? (db.test_restore.schedule?.scheduled ? timeTag(db.test_restore.schedule.next_run_at) : '–') : timeTag(s.next_run_at)) },
                     {
                         label: 'Actions',
                         cell: (s) =>

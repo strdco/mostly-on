@@ -21,14 +21,13 @@ const TYPES = DEFAULT_SCHEDULE_KEYS.map(([type]) => type);
 const KEY = Object.fromEntries(DEFAULT_SCHEDULE_KEYS);
 
 /**
- * The default schedule of `type` as schedule columns. Only the DIFF default
- * can be off; a stored default without `enabled` is on, as it was before that
- * switch existed.
+ * The default schedule of `type` as schedule columns. A stored default
+ * without `enabled` is on, as it was before that switch existed.
  */
 export function defaultFor(type) {
     const d = settings.get(KEY[type]);
     return {
-        enabled: type !== 'DIFF' || d.enabled !== false ? 1 : 0,
+        enabled: d.enabled !== false ? 1 : 0,
         kind: d.kind,
         interval_minutes: d.interval_minutes ?? null,
         at_time: d.at_time ?? null,

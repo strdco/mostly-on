@@ -375,7 +375,7 @@ export function lastTestBadge(d) {
     const last = t?.last;
     if (!last) {
         if (t?.running) return badge('running');
-        if (!s?.enabled) return null;
+        if (!s?.scheduled) return null;
         return tipBadge('not yet', '', ['Test restores are on, and none has run yet. The first one is due ', timeTag(s.next_run_at), '.']);
     }
     const at = last.finished_at;
@@ -390,7 +390,7 @@ export function lastTestBadge(d) {
     if (last.status === 'failed') {
         return tipBadge(ago(at), unreachableOnly(last) ? 'warn' : 'err', ['The test restore on ', last.server_name, ' failed, ', timeTag(at), `: ${last.error ?? 'unknown error'}`]);
     }
-    const expect = s?.enabled ? expectedMinutes(s) : null;
+    const expect = s?.scheduled ? expectedMinutes(s) : null;
     const mins = (Date.now() - new Date(at).getTime()) / 60000;
     const age = !expect ? 0 : mins > expect * 3 ? 2 : mins > expect * 1.5 ? 1 : 0;
     const level = Math.max(age, last.checkdb === 'failed' ? 1 : 0);
@@ -486,7 +486,7 @@ export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
         if (mins > expect * 3) flag(2, `last ${t} backup ${ago(at)}`);
         else if (mins > expect * 1.5) flag(1, `last ${t} backup ${ago(at)}`);
     }
-    const lastTest = d.test_restore?.schedule?.enabled ? d.test_restore.last : null;
+    const lastTest = d.test_restore?.schedule?.scheduled ? d.test_restore.last : null;
     if (lastTest?.checkdb === 'errors') flag(2, `CHECKDB found ${plural(lastTest.checkdb_errors ?? 0, 'error')} in its last test restore`);
     else if (lastTest?.status === 'failed') flag(unreachableOnly(lastTest) ? 1 : 2, 'its last test restore failed');
     else if (lastTest?.checkdb === 'failed') flag(1, 'CHECKDB could not finish in its last test restore');
@@ -866,7 +866,7 @@ export function overviewView() {
                   h(
                       'p',
                       `Mostly-On backs up ${d.name} on ${d.server_name} only: no secondaries, no failover, and no platform-managed restore. ` +
-                          `This will take a FULL backup right away, then ${scheduleWords(logs ? ['FULL', 'DIFF', 'LOG'] : ['FULL']) || 'on the default schedules'}.`,
+                          `This will take a FULL backup right away, then ${scheduleWords(logs ? ['FULL', 'DIFF', 'LOG'] : ['FULL']) || (defaults ? 'nothing on a schedule (the default schedules are switched off in Settings)' : 'on the default schedules')}.`,
                   ),
                   master
                       ? h('p.muted', ONLY_FULL_MASTER)

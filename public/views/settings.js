@@ -238,7 +238,10 @@ export function settingsView(tab) {
                                         title: `Default ${type} schedule`,
                                         schedule: values[key],
                                         kinds: type === 'TEST' ? TEST_KINDS : undefined,
-                                        withEnabled: type === 'DIFF', // FULL and LOG backups are never optional; test restores are switched on per database
+                                        enabledHint:
+                                            type === 'TEST'
+                                                ? 'Off: databases that follow this default get no test restores on a schedule. Those with their own schedule still do.'
+                                                : `Off: databases that follow this default get no ${type} backups on a schedule. Those with their own schedule still do.`,
                                         note: n ? `Saving changes the ${type} schedule of the ${n === 1 ? 'database' : `${n} databases`} that follow this default, right away.` : null,
                                         onSubmit: (v) => put('/api/settings', { [key]: v }),
                                     });
@@ -276,7 +279,9 @@ export function settingsView(tab) {
                 h(
                     'p.muted.small',
                     'Every database follows these, unless it has its own schedule (set on the database’s page). Times are the controller’s local time. ' +
+                        'Each default can be switched off, which stops it for the databases that follow it; give a database its own schedule to keep it running there. ' +
                         'DIFF backups are optional: they make restoring and reinitializing a secondary faster, at the cost of more backup files. ' +
+                        'Without LOG backups, secondaries fall behind and the transaction log of a database in FULL recovery keeps growing. ' +
                         'Test restores are off until you turn them on for a database, on its page.',
                 ),
                 schedulesBox,
