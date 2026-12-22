@@ -1,7 +1,7 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
 import { stateText, stateBadge, chainBadge, patchBadge } from './overview.js';
-import { spaceLevel, spaceText, spaceShort, SPACE_RULE } from './space.js';
+import { spaceLevel, spaceText, spaceShort, dbSize, SPACE_RULE } from './space.js';
 import { historyPanel } from './activity.js';
 import { webhookPanel } from './webhook.js';
 
@@ -486,6 +486,8 @@ function serverDatabasesTable(roles, hh) {
             { label: 'State', cell: stateCell },
             { label: 'Recovery model', cell: (x) => x.live?.recoveryModel ?? '' },
             { label: 'Access', cell: (x) => x.live?.userAccess ?? '' },
+            { label: 'Data size', num: true, cell: (x) => dbSize(x.live?.dataBytes) },
+            { label: 'Log size', num: true, cell: (x) => dbSize(x.live?.logBytes) },
         ],
     });
 }

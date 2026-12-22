@@ -4,7 +4,7 @@ import { stopManagingBlocker, stopManagingDialog } from './database.js';
 import { lagLimits, delayText, restoresPaused, delayedGap } from './lag.js';
 import { describeSchedule } from './schedule.js';
 import { unmanagedHealth, unmanagedNotApplicable, backupsNotNeeded, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
-import { spaceLevel, spaceShort, SPACE_RULE } from './space.js';
+import { spaceLevel, spaceShort, dbSize, SPACE_RULE } from './space.js';
 
 // As in engine/backup-rules.js (the dashboard does not import engine code).
 const ONLY_FULL_MASTER = 'Mostly-On takes only full backups of master, and of databases in SIMPLE or BULK_LOGGED recovery.';
@@ -569,8 +569,19 @@ export function overviewView() {
             if (!groups.has(key)) groups.set(key, { key, id, name, server: servers.find((s) => s.id === id) ?? null, servers, managed: [], unmanaged: [], copies: [] });
             return groups.get(key);
         };
-        for (const d of dbs) groupFor(d.primary?.server_id ?? null, d.primary?.server_name).managed.push({ managed: true, ...d, server_name: d.server_name ?? d.primary?.server_name });
-        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d, backupHealth: unmanagedHealth(d) });
+        // Data and log files together, as on its primary (or its own server, when not managed).
+        const sizeOf = (serverId, name) => {
+            const live = servers.find((s) => s.id === serverId)?.health?.databases?.find((x) => x.name.toLowerCase() === name.toLowerCase());
+            return live && (live.dataBytes != null || live.logBytes != null) ? (live.dataBytes ?? 0) + (live.logBytes ?? 0) : null;
+        };
+        for (const d of dbs)
+            groupFor(d.primary?.server_id ?? null, d.primary?.server_name).managed.push({
+                managed: true,
+                ...d,
+                server_name: d.server_name ?? d.primary?.server_name,
+                size: d.primary ? sizeOf(d.primary.server_id, d.name) : null,
+            });
+        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d, backupHealth: unmanagedHealth(d), size: sizeOf(d.server_id, d.name) });
         // Point-in-time copies being restored: not online yet, so not among the databases found there.
         restoreOps.clear();
         for (const s of servers) {
@@ -758,9 +769,10 @@ export function overviewView() {
                   reason: null,
                   onActivate: () => manage(d),
               });
+        const size = d.size != null ? [' ', h('span.db-size', { title: `Data and log files on ${d.server_name}` }, dbSize(d.size))] : null;
         // The "backups only" tag goes under Secondaries.
-        if (d.managed) return h('div.db-name', sw, h('a', { href: `#/databases/${d.id}` }, d.name));
-        return h('div.db-name', sw, h('span', d.name), rowMenu(d));
+        if (d.managed) return h('div.db-name', sw, h('span', h('a', { href: `#/databases/${d.id}` }, d.name), size));
+        return h('div.db-name', sw, h('span', d.name, size), rowMenu(d));
     }
 
     /**

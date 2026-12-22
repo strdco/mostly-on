@@ -304,6 +304,8 @@ button:disabled, button[aria-disabled="true"] { opacity: 0.55; cursor: not-allow
 /* Manage on/off switch: a checkbox drawn as a sliding pill, O when off, I when on
    (the marks carry the state, not only the colour). */
 .db-name { display: flex; align-items: center; gap: 0.6rem; }
+/* A database's size beside its name: small print, kept on one line. */
+.db-size { font-size: 0.8rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 input.switch {
     appearance: none;
     flex: none;

@@ -60,6 +60,9 @@ export async function databases(serverId) {
         lastLogBackupLsn: d.last_log_backup_lsn,
         redoStartLsn: d.redo_start_lsn,
         redoStartForkGuid: guid(d.redo_start_fork_guid),
+        // Sizes of its data and log files in bytes (bigint arrives as a string); null if unknown.
+        dataBytes: d.data_bytes == null ? null : Number(d.data_bytes),
+        logBytes: d.log_bytes == null ? null : Number(d.log_bytes),
     }));
 }
 
