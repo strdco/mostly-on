@@ -612,6 +612,22 @@ table.data td .actions { gap: 0.35rem; margin-block: 0; }
     }
 }
 
+/* Where a detail goes while it loads (the Overview's first list). Gone when loading failed. */
+.placeholder { display: none; }
+[aria-busy="true"] .placeholder {
+    display: inline-block;
+    inline-size: 4.5rem;
+    max-inline-size: 100%;
+    block-size: 0.8rem;
+    border-radius: 0.2rem;
+    background: color-mix(in oklab, var(--text) 12%, var(--surface));
+}
+@media (forced-colors: active) { [aria-busy="true"] .placeholder { forced-color-adjust: none; background: GrayText; } }
+@media (prefers-reduced-motion: no-preference) {
+    [aria-busy="true"] .placeholder { animation: placeholder-pulse 1.6s ease-in-out infinite; }
+    @keyframes placeholder-pulse { 50% { opacity: 0.45; } }
+}
+
 /* Row health: a stripe on the row's first cell, plus a text badge in the row. */
 table.data tr.row-warn > :first-child { box-shadow: inset 4px 0 0 var(--warn); }
 table.data tr.row-err > :first-child { box-shadow: inset 4px 0 0 var(--err); }

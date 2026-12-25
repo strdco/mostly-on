@@ -81,13 +81,17 @@ export function all(databaseId) {
     return getDb().prepare(`SELECT ${COLS} FROM backup_files WHERE database_id=? ORDER BY backup_finish, id`).all(databaseId);
 }
 
+/**
+ * The newest backup of each type: { FULL?, DIFF?, LOG?, DIVERGED? }.
+ * The subquery must not refer to the outer row: SQLite would then run it again
+ * for every backup of the database, which took seconds with weeks of log backups.
+ */
 export function latestByType(databaseId) {
     const rows = getDb()
         .prepare(
             `SELECT b.type, b.id, b.backup_finish, b.rel_path, b.size_bytes, b.server_id
              FROM backup_files AS b
-             WHERE b.database_id=? AND b.id IN (
-                 SELECT MAX(x.id) FROM backup_files AS x WHERE x.database_id=b.database_id GROUP BY x.type)`,
+             WHERE b.id IN (SELECT MAX(x.id) FROM backup_files AS x WHERE x.database_id=? GROUP BY x.type)`,
         )
         .all(databaseId);
     return Object.fromEntries(rows.map((r) => [r.type, r]));
