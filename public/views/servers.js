@@ -1,6 +1,7 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
 import { stateText, stateBadge, chainBadge, patchBadge } from './overview.js';
+import { encryptionChip, encryptionCell } from './certificate.js';
 import { spaceLevel, spaceText, spaceShort, dbSize, SPACE_RULE } from './space.js';
 import { historyPanel } from './activity.js';
 import { webhookPanel } from './webhook.js';
@@ -32,6 +33,21 @@ function versionCell(s) {
     if (!s.product_version) return '–';
     const year = (s.health?.info?.versionName || '').replace(/^SQL Server /, '');
     return s.patch ? [`${s.patch.year} `, patchBadge(s, { withBuild: true })] : `${year} ${s.product_version}`.trim();
+}
+
+/**
+ * SQL Server's edition in a word or two, for the Servers list: 'Express', 'Enterprise Dev.'.
+ * Without the architecture, the licensing and "with Advanced Services"; the server's page has it in full.
+ */
+export function shortEdition(edition) {
+    if (!edition) return '–';
+    return edition
+        .replace(/\s*\([^)]*\)|:.*$/g, '')
+        .replace(/ with Advanced Services/i, '')
+        .replace(/ Edition\b/i, '')
+        .replace(/(\S) Developer$/, '$1 Dev.')
+        .replace(/(\S) Evaluation$/, '$1 Eval.')
+        .trim();
 }
 
 /** platformOf() as a neutral tag with the details in its tooltip. */
@@ -200,8 +216,9 @@ export function serversView() {
                     { label: 'Server', header: true, cell: (s) => h('a', { href: `#/servers/${s.id}` }, s.name) },
                     { label: 'Address', cell: (s) => h('span.mono', serverAddress(s)) },
                     { label: 'Status', cell: (s) => [healthBadge(s), s.health?.setup && !s.health.setup.ready ? [' ', setupBadge(s.health.setup)] : null] },
+                    { label: 'Encryption', cell: encryptionChip },
                     { label: 'Version', cell: versionCell },
-                    { label: 'Edition', cell: (s) => s.edition || '–' },
+                    { label: 'Edition', cell: (s) => h('span.nowrap', shortEdition(s.edition)) },
                     { label: 'Platform', cell: (s) => platformTag(s.health?.info?.host) },
                     // User databases; master, model and msdb are on every server.
                     { label: 'Databases', num: true, cell: (s) => (s.health?.ok ? String(s.health.databases.filter((d) => !isSystem(d)).length) : '–') },
@@ -678,6 +695,7 @@ export function serverDetailView(id) {
                     'dl.kv',
                     h('dt', 'Status'), h('dd', healthBadge(s)),
                     h('dt', 'Address'), h('dd.mono', serverAddress(s)),
+                    h('dt', 'Encryption'), h('dd', encryptionCell(s)),
                     h('dt', 'Version'), h('dd', s.product_version ? `${hh?.info?.versionName || ''} (${s.product_version})` : '–'),
                     h('dt', 'Platform'), h('dd', platformOf(hh?.info?.host)?.long ?? '–'),
                     h('dt', 'Edition'), h('dd', s.edition || '–'),

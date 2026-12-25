@@ -4,6 +4,7 @@ import { stopManagingBlocker, stopManagingDialog } from './database.js';
 import { lagLimits, delayText, restoresPaused, delayedGap } from './lag.js';
 import { describeSchedule } from './schedule.js';
 import { unmanagedHealth, unmanagedNotApplicable, backupsNotNeeded, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
+import { certificateChip } from './certificate.js';
 import { spaceLevel, spaceShort, dbSize, SPACE_RULE } from './space.js';
 
 // As in engine/backup-rules.js (the dashboard does not import engine code).
@@ -776,6 +777,7 @@ export function overviewView() {
                   `. When a volume is full, the databases on it cannot grow, and restores there fail. ${SPACE_RULE}`,
               ])
             : null;
+        const cert = s?.enabled ? certificateChip(s) : null;
         const shipTo = s?.auto_manage ? g.servers.find((x) => x.id === s.ship_to_server_id) : null;
         const auto = s?.auto_manage
             ? tipBadge(
@@ -787,7 +789,7 @@ export function overviewView() {
               )
             : null;
         const patch = patchBadge(s, { withYear: true });
-        return [name, patch ? [' ', patch] : null, problem ? [' ', problem] : null, disk ? [' ', disk] : null, auto ? [' ', auto] : null];
+        return [name, patch ? [' ', patch] : null, problem ? [' ', problem] : null, disk ? [' ', disk] : null, cert ? [' ', cert] : null, auto ? [' ', auto] : null];
     }
 
     /**

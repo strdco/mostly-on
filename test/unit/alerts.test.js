@@ -138,6 +138,19 @@ test('reminders can be turned off', () => {
     assert.deepEqual(run(T0 + 100 * HOUR).notices, []);
 });
 
+test('a condition can have its own reminder interval; with reminders off it has none either', () => {
+    const cert = { ...cond('cert:2'), reminderMs: 24 * HOUR };
+    const h = harness();
+    h.step(T0, [cert]);
+    assert.deepEqual(h.step(T0 + MIN, [cert]), ['new:cert:2']);
+    assert.deepEqual(h.step(T0 + MIN + 23 * HOUR, [cert]), []);
+    assert.deepEqual(h.step(T0 + MIN + 24 * HOUR, [cert]), ['reminder:cert:2']);
+    assert.deepEqual(h.step(T0 + MIN + 47 * HOUR, [cert]), []);
+    assert.deepEqual(h.step(T0 + MIN + 48 * HOUR, [cert]), ['reminder:cert:2'], 'every day until it is resolved');
+    const off = decide({ conditions: new Map([[cert.key, cert]]), rows: new Map(h.rows), memo: createMemo(), now: T0 + 500 * HOUR, ...opts, reminderMs: 0 });
+    assert.deepEqual(off.notices, []);
+});
+
 test('per-condition confirm time overrides the default', () => {
     const h = harness();
     assert.deepEqual(h.step(T0, [{ ...cond('split:1:2'), confirmMs: 0 }]), ['new:split:1:2']);

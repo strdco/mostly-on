@@ -8,6 +8,7 @@ import * as health from '../../engine/health.js';
 import * as diskSpace from '../../engine/disk-space.js';
 import * as sqlUpdates from '../../engine/sql-updates.js';
 import { resetPool, testConnection, connectErrorText } from '../../sql/pool.js';
+import { certificateOf, forgetCertificate } from '../../sql/certificate.js';
 import { setupScriptFor } from '../../sql/setup-script.js';
 import { slotStatus } from '../../sql/slots.js';
 import { runPass } from '../../engine/auto-manage.js';
@@ -98,6 +99,8 @@ export function withHealth(s) {
             : null,
         // Free space on the backup share, where this server's backups go (null before the first check).
         share: diskSpace.shareOf(s),
+        // The TLS certificate it presents (null: not encrypted, or not connected yet).
+        certificate: certificateOf(s),
         // How up to date its build is ({ color, label, tip }), or null when unknown (e.g. no internet access).
         patch: sqlUpdates.statusFor(s.product_version),
     };
@@ -175,7 +178,10 @@ export function serverRoutes(router, { cfg }) {
         serversRepo.update(id, v, cfg.secretKeyBytes);
         // New connection details: reconnect. Anything else (a name, folders, the limit) keeps the
         // connections, so running backups and restores are not cut off.
-        if (reconnect) await resetPool(id);
+        if (reconnect) {
+            await resetPool(id);
+            forgetCertificate(id);
+        }
         events.add('info', 'server', `Server ${before.name} updated`, { serverId: id, data: { fields: Object.keys(v).filter((k) => k !== 'password') }, actor: actorOf(ctx) });
         await health.checkServer(id);
         evaluateSoon(); // e.g. a setup alert, now that the check has the new settings
@@ -191,6 +197,7 @@ export function serverRoutes(router, { cfg }) {
         serverRemoved(s, { actor: actorOf(ctx) }); // before removing: its test restores no longer point at it
         const how = serversRepo.removeOrRetire(id);
         await resetPool(id);
+        forgetCertificate(id);
         health.forget(id);
         evaluateSoon(); // its alerts (unreachable, setup) no longer apply
         events.add('info', 'server', `Server ${s.name} removed${how === 'removed' ? '; its backup files and history are kept' : ''}`, { serverId: how === 'removed' ? id : null, actor: actorOf(ctx) });
