@@ -532,11 +532,19 @@ function manageControl({ state, system = false, who, reason, onActivate }) {
     return [button, tip?.tip];
 }
 
+// The order of the list: databases without a primary first, then by server; system databases after the others.
+const byName = (a, b) => (a.name ?? '').localeCompare(b.name ?? '', undefined, { sensitivity: 'base' });
+const byServer = (a, b) => (a.id == null ? -1 : b.id == null ? 1 : byName(a, b));
+const byDatabase = (a, b) => Number(!!a.system) - Number(!!b.system) || byName(a, b);
+
 export function overviewView() {
     let listBox;
     let alertsBox;
+    let statusBox;
     let timer = null;
     let loads = 0;
+    let names = null; // showNames(), under way or done
+    let detailed = false; // the full list has been shown at least once
 
     // Servers whose "Not managed" list is open, so a live re-render keeps it open.
     const openLists = new Set();
@@ -544,6 +552,54 @@ export function overviewView() {
     // and the line that shows the step's progress.
     const restoreOps = new Map();
     const progressLines = new Map();
+
+    /**
+     * The first thing on the page: the managed databases by name, under their servers, with
+     * placeholders where the details go. load() replaces it as soon as it has them.
+     */
+    async function showNames() {
+        const dbs = await get('/api/databases?brief=1');
+        if (detailed || !dbs.length) return; // the details were faster, or nothing to list yet
+        const groups = new Map();
+        for (const d of dbs) {
+            const key = d.primary?.server_id ?? null;
+            if (!groups.has(key)) groups.set(key, { id: key, name: d.primary?.server_name, rows: [] });
+            groups.get(key).rows.push(d);
+        }
+        const placeholder = () => h('span.placeholder', { 'aria-hidden': 'true' });
+        clear(listBox).append(
+            dataTable({
+                caption: 'Databases',
+                groups: [...groups.values()].sort(byServer).map((g) => ({
+                    header: g.id == null ? h('span.group-name', 'No primary') : h('a.group-name', { href: `#/servers/${g.id}` }, g.name),
+                    rows: g.rows.sort(byDatabase),
+                })),
+                columns: [
+                    {
+                        label: 'Database',
+                        header: true,
+                        cell: (d) =>
+                            h(
+                                'div.db-name',
+                                manageControl({ state: d.has_secondaries ? 'shipped' : 'local', system: d.system, who: d.label, reason: 'The details of this database are still loading.' }),
+                                h('span', h('a', { href: `#/databases/${d.id}` }, d.name)),
+                            ),
+                    },
+                    { label: 'Health', cell: placeholder },
+                    { label: 'Secondaries', cell: placeholder },
+                    ...['FULL', 'DIFF', 'LOG', 'TEST'].map((t) => ({ label: `Last ${t}`, className: 'col-age', cell: placeholder })),
+                ],
+            }),
+        );
+        listBox.setAttribute('aria-busy', 'true');
+        statusBox.textContent = 'Loading the details of each database';
+    }
+
+    /** No longer loading: the details are shown, or could not be loaded (the placeholders go; app.js says why). */
+    function doneLoading() {
+        listBox.removeAttribute('aria-busy');
+        statusBox.textContent = '';
+    }
 
     async function load() {
         const mine = ++loads;
@@ -553,8 +609,14 @@ export function overviewView() {
             get('/api/settings'),
             get('/api/alerts?status=active'),
             get('/api/servers'),
-        ]);
+        ]).catch(async (err) => {
+            await names;
+            if (mine === loads && !detailed) doneLoading();
+            throw err;
+        });
         if (mine !== loads) return; // a newer load started meanwhile: its data is fresher
+        detailed = true;
+        doneLoading();
         progressLines.clear();
         clear(alertsBox).append(...[activeAlertsCallout(alerts)].filter((x) => x !== null));
         const threshold = settings['alerts.lag_threshold_minutes'];
@@ -590,14 +652,12 @@ export function overviewView() {
                 restoreOps.set(c.operation_id, { step: c.step?.label ?? null });
             }
         }
-        // System databases after the others.
-        const order = (a, b) => Number(!!a.system) - Number(!!b.system) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-        const sorted = [...groups.values()].sort((a, b) => (a.id == null ? -1 : b.id == null ? 1 : (a.name ?? '').localeCompare(b.name ?? '', undefined, { sensitivity: 'base' })));
+        const sorted = [...groups.values()].sort(byServer);
 
         clear(listBox).append(
             dataTable({
                 caption: 'Databases',
-                groups: sorted.map((g) => ({ header: groupHeader(g), rows: [...g.managed.sort(order), ...g.copies], more: notManaged(g, g.unmanaged.sort(order)) })),
+                groups: sorted.map((g) => ({ header: groupHeader(g), rows: [...g.managed.sort(byDatabase), ...g.copies], more: notManaged(g, g.unmanaged.sort(byDatabase)) })),
                 empty: 'No databases found on your servers yet. Register a server (Servers page).',
                 rowClass: (d) =>
                     d.copy
@@ -904,11 +964,15 @@ export function overviewView() {
         async render(el) {
             listBox = h('div');
             alertsBox = h('div');
+            statusBox = h('p.visually-hidden', { role: 'status' });
             el.append(
                 h('h1', 'Overview'),
                 alertsBox,
+                statusBox,
                 listBox,
             );
+            // Asked for first, so it is answered first. Not essential: without it, the list comes with the details.
+            names = showNames().catch(() => {});
             await load();
         },
         onEvent(evt) {

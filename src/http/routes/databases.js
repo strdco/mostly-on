@@ -46,6 +46,25 @@ function mustGet(id) {
     return db;
 }
 
+/** Whether it is a system database: by its id on its primary, or by name while that is unknown. */
+function isSystem(db, primaryLive) {
+    return primaryLive?.databaseId != null ? SYSTEM_DATABASE_IDS.includes(primaryLive.databaseId) : isBackupOnly(db) && isSystemName(db.name);
+}
+
+/** Only what the Overview needs to list a database while it waits for the full summary. */
+function brief(db) {
+    const rows = databases.replicas(db.id);
+    const primary = rows.find((r) => r.role === 'primary');
+    return {
+        id: db.id,
+        name: db.name,
+        label: dbLabel(db),
+        system: isSystem(db, primary ? health.dbState(primary.server_id, db.name) : null),
+        primary: primary ? { server_id: primary.server_id, server_name: primary.server_name } : null,
+        has_secondaries: rows.some((r) => r.role !== 'primary'),
+    };
+}
+
 /** Catalog intent joined with the live state from the latest health checks. */
 function summary(db) {
     const rows = databases.replicas(db.id);
@@ -65,7 +84,7 @@ function summary(db) {
     const primary = replicas.find((r) => r.role === 'primary') || null;
     const primaryLive = primary ? health.dbState(primary.server_id, db.name) : null;
     const backupOnly = isBackupOnly(db);
-    const system = primaryLive?.databaseId != null ? SYSTEM_DATABASE_IDS.includes(primaryLive.databaseId) : backupOnly && isSystemName(db.name);
+    const system = isSystem(db, primaryLive);
     const recoveryModel = primaryLive?.recoveryModel ?? null;
     const dropAt = pendingDropAt(db.id);
     return {
@@ -103,7 +122,8 @@ function summary(db) {
 }
 
 export function databaseRoutes(router) {
-    router.get('/api/databases', async () => databases.list().map(summary));
+    // ?brief=1: names and servers only (see brief()).
+    router.get('/api/databases', async (ctx) => databases.list().map(ctx.query.brief === '1' ? brief : summary));
 
     router.get('/api/databases/:id', async (ctx) => {
         const db = mustGet(idParam(ctx.params.id));

@@ -8,6 +8,7 @@ import * as settings from '../../src/store/repos/settings.js';
 import * as databases from '../../src/store/repos/databases.js';
 import * as schedules from '../../src/store/repos/schedules.js';
 import * as ops from '../../src/store/repos/operations.js';
+import * as backups from '../../src/store/repos/backups.js';
 import { removeBlocker } from '../../src/http/routes/servers.js';
 import { databaseRoutes } from '../../src/http/routes/databases.js';
 import { Router } from '../../src/http/router.js';
@@ -365,5 +366,53 @@ test('POST /api/discovered/backups-not-needed: why comes from the database being
     await assert.rejects(call({ server_id: a.id }), (e) => e.status === 400);
     await assert.rejects(call({ server_id: a.id, name: 'Stage', note: 'x'.repeat(501) }), (e) => e.status === 400);
     health.forget(a.id);
+    closeDb();
+});
+
+test('latestByType: the newest backup of each type of that database, without going through its backups once per backup', () => {
+    openDb(':memory:');
+    const key = crypto.randomBytes(32);
+    const a = servers.create(servers.validate({ name: 'a', host: 'a', username: 'u', password: 'p', sql_backup_root: '/b' }), key);
+    const one = databases.manage({ name: 'One', familyGuid: null, primaryServerId: a.id });
+    const two = databases.manage({ name: 'Two', familyGuid: null, primaryServerId: a.id });
+    const ins = getDb().prepare("INSERT INTO backup_files (database_id, server_id, type, rel_path, created_at) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z')");
+    for (const [db, type, file] of [[one, 'FULL', '1f1'], [one, 'LOG', '1l1'], [two, 'FULL', '2f1'], [one, 'LOG', '1l2'], [two, 'LOG', '2l1'], [one, 'FULL', '1f2'], [two, 'DIFF', '2d1']]) ins.run(db.id, a.id, type, file);
+
+    const conn = getDb();
+    const prepare = conn.prepare.bind(conn);
+    let sql;
+    conn.prepare = (s) => prepare((sql = s));
+    //SUT
+    const latest = (db) => Object.fromEntries(Object.entries(backups.latestByType(db.id)).map(([type, b]) => [type, b.rel_path]));
+    assert.deepEqual(latest(one), { FULL: '1f2', LOG: '1l2' });
+    assert.deepEqual(latest(two), { FULL: '2f1', DIFF: '2d1', LOG: '2l1' });
+    // Correlated, it took seconds with weeks of log backups.
+    const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(one.id).map((r) => r.detail).join('; ');
+    assert.doesNotMatch(plan, /CORRELATED/);
+    closeDb();
+});
+
+test('GET /api/databases?brief=1: the same databases as the full list, with only what is needed to list them', async () => {
+    openDb(':memory:');
+    const key = crypto.randomBytes(32);
+    const mk = (name) => servers.create(servers.validate({ name, host: name, username: 'u', password: 'p', sql_backup_root: '/b' }), key);
+    const [a, b] = [mk('a'), mk('b')];
+    const sales = databases.manage({ name: 'Sales', familyGuid: null, primaryServerId: a.id });
+    databases.addSecondary({ databaseId: sales.id, serverId: b.id, restoreMode: 'norecovery' });
+    const master = databases.manage({ name: 'master', familyGuid: null, primaryServerId: a.id, backupOnly: true, fullOnly: true });
+    const router = new Router();
+    databaseRoutes(router);
+    const list = (query) => router.match('GET', '/api/databases').route.handler({ query, params: {} });
+
+    //SUT
+    const brief = await list({ brief: '1' });
+
+    const primary = { server_id: a.id, server_name: 'a' };
+    assert.deepEqual(brief, [
+        { id: sales.id, name: 'Sales', label: 'Sales', system: false, primary, has_secondaries: true },
+        { id: master.id, name: 'master', label: 'master on a', system: true, primary, has_secondaries: false },
+    ]);
+    const full = await list({});
+    assert.deepEqual(full.map((d) => [d.id, d.label, d.system]), brief.map((d) => [d.id, d.label, d.system]));
     closeDb();
 });
