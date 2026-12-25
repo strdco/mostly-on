@@ -22,6 +22,7 @@ export const KIND_LABEL = {
     split_brain: 'Split-brain risk',
     operation: 'Stopped before it finished',
     disk_space: 'Disk space',
+    certificate: 'TLS certificate',
 };
 
 const SHOW = {

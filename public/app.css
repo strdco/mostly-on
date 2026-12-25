@@ -503,9 +503,12 @@ textarea.code {
 /* The box's padding is the space at its edges; a paragraph's margin would add to it. */
 .panel > :first-child { margin-block-start: 0; }
 .panel > :last-child { margin-block-end: 0; }
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.3rem 1rem; margin: 0; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.25rem 0.4rem; }
+.chips .badge { white-space: normal; text-align: start; }
+.nowrap { white-space: nowrap; }
 .login-panel { max-inline-size: 24rem; margin: 10vh auto 0; }
 
 /* --- status badges --------------------------------------------------------- */

@@ -4,7 +4,8 @@
 // Per condition key:
 //   present for confirmMs        -> active, "new" notice
 //   active, notice not delivered -> "new" notice again (retry)
-//   active, reminder interval up -> "reminder" notice
+//   active, reminder interval up -> "reminder" notice (a condition can have
+//                                   its own interval, unless reminders are off)
 //   active, warning became error -> "new" notice again (at once)
 //   absent for resolveMs         -> resolved, "resolved" notice (only if the
 //                                   "new" notice had been delivered); kinds in
@@ -25,7 +26,7 @@ const ms = (iso) => (iso ? new Date(iso).getTime() : null);
 
 /**
  * @param {object} a
- * @param {Map<string, object>} a.conditions key -> { key, kind, severity, message, databaseId, serverId, link, confirmMs? }
+ * @param {Map<string, object>} a.conditions key -> { key, kind, severity, message, databaseId, serverId, link, confirmMs?, reminderMs? }
  * @param {Map<string, object>} a.rows       key -> notification_state row
  * @param {{presentSince: Map, absentSince: Map}} a.memo  mutated
  * @param {number} a.now  epoch ms
@@ -49,7 +50,7 @@ export function decide({ conditions, rows, memo, now, reminderMs, confirmMs, res
             // Worse than when it was raised (a warning that became an error): say so now, not at the next reminder.
             const worse = row.severity !== 'error' && c.severity === 'error';
             if (last === null || worse) notices.push(notice('new', c, row.first_seen_at));
-            else if (reminderMs > 0 && now - last >= reminderMs) notices.push(notice('reminder', c, row.first_seen_at));
+            else if (reminderMs > 0 && now - last >= (c.reminderMs ?? reminderMs)) notices.push(notice('reminder', c, row.first_seen_at));
             continue;
         }
         const since = memo.presentSince.get(c.key) ?? now;

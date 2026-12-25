@@ -9,6 +9,8 @@
 //   recovery:<db>         a log-shipped database left FULL recovery, so it gets no log backups
 //                         (SIMPLE: error, its log chain is broken; BULK_LOGGED: warning)
 //   chain:<db>:<srv>      shipping stopped: chain broken or reseed needed
+//   cert:<srv>            its TLS certificate expires in less than 7 days, or has expired (error;
+//                         public/views/certificate.js); reminders once a day
 //   lag:<db>:<srv>        a secondary is further behind than its LOG interval plus alerts.lag_threshold_minutes
 //                         (plus its restore delay; none while its restores are paused or catching up)
 //   restore:<db>:<srv>    the last restore attempt on a secondary failed
@@ -51,6 +53,8 @@ import * as testRestores from '../store/repos/test-restores.js';
 import { backupsText } from '../engine/ops/test-restore.js';
 import { lagLimits, delayedGap } from '../../public/views/lag.js';
 import { spaceLevel, spaceText } from '../../public/views/space.js';
+import { certificateLevel, certificateProblem } from '../../public/views/certificate.js';
+import { certificateOf } from '../sql/certificate.js';
 import * as diskSpace from '../engine/disk-space.js';
 import { isOutOfSpace } from '../share/space-errors.js';
 import { engineConfig } from '../engine/context.js';
@@ -60,6 +64,7 @@ import { createMemo, decide, formatBatch, formatDuration } from './alert-state.j
 
 const OP_TITLES = { seed: 'Adding a secondary', reseed: 'Reinitialize', planned_failover: 'Failover', forced_failover: 'Forced failover', switchover_all: 'Fail over all databases' };
 const RESOLVED_KEEP_DAYS = 90;
+const CERTIFICATE_REMINDER_MS = 86_400_000;
 // Conditions a person clears (Mark resolved, Acknowledge): no flapping, so no resolve debounce.
 const INSTANT_KINDS = new Set(['operation', 'foreign_backup']);
 
@@ -129,6 +134,9 @@ export function collectConditions() {
                 link: link.server(s.id),
             });
         }
+        // Also while it is unreachable: an expired certificate may be why.
+        const cert = certificateProblem(s, certificateOf(s));
+        if (cert) add({ ...cert, key: `cert:${s.id}`, kind: 'certificate', serverId: s.id, link: link.server(s.id), reminderMs: CERTIFICATE_REMINDER_MS });
         // SHARE_ACCESS=sql: a server that does not reach the shared backup folder (share is null otherwise).
         if (h?.ok && h.share?.reachable === false) {
             add({
@@ -347,7 +355,7 @@ export function testRestoreCondition(db, run, primaryName = null) {
 /**
  * Keys of conditions a successful check has just shown to be fixed, so their
  * alerts resolve without the debounce: a server whose setup script is in
- * place. (A setup alert that is only absent because the server cannot be
+ * place, or that presents a new certificate. (A setup alert that is only absent because the server cannot be
  * reached keeps the debounce.)
  */
 export function confirmedFixed() {
@@ -355,6 +363,7 @@ export function confirmedFixed() {
     for (const s of serversRepo.list()) {
         const h = health.getHealth(s.id);
         if (s.enabled && h?.ok && h.setup?.ready) out.add(`setup:${s.id}`);
+        if (certificateLevel(certificateOf(s)) === 'ok') out.add(`cert:${s.id}`);
     }
     return out;
 }

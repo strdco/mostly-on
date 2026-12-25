@@ -285,7 +285,8 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   - an old primary is out of sync, or is accepting writes (split brain);
   - a failover or other operation failed;
   - a [test restore](#test-restores) failed, or CHECKDB found corruption in it;
-  - free space is low on the backup share, or in a server's data drive (see **Disk space** below).
+  - free space is low on the backup share, or in a server's data drive (see **Disk space** below);
+  - a server's TLS certificate expires in less than 7 days, or has expired. The reminder for this one comes once a day. The **Servers** list shows the most pressing thing about each server's encryption, and the server's page all of it: whether the connection is encrypted, who issued the certificate, whether its name matches, and how long it is valid. SQL Server's own self-signed certificate shows in amber but raises no alert: it is valid for 30 years and renewed at every start.
 
   ![With log backups every 15 minutes, a secondary is normally up to 15 minutes old. With an alert threshold of 10 minutes, Mostly-On alerts once it is more than 25 minutes old](docs/images/alert-threshold.png)
 

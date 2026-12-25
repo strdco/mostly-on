@@ -19,6 +19,7 @@
 import sql from 'mssql';
 import * as serversRepo from '../store/repos/servers.js';
 import { log } from '../log.js';
+import { noteCertificate } from './certificate.js';
 
 let secretKey = null;
 const POOLS = {
@@ -68,6 +69,14 @@ export function poolConfig(s, { connectTimeoutMs = 15000, max = POOLS.control.ma
     };
 }
 
+/** The connection settings of a registered server; each connection made with them notes the server's TLS certificate. */
+function serverConfig(s, opts) {
+    return {
+        ...poolConfig(s, opts),
+        beforeConnect: (conn) => conn.once('secure', (socket) => noteCertificate(s.id, socket, s.host)),
+    };
+}
+
 function loadServer(serverId) {
     const s = serversRepo.getWithSecret(serverId, secretKey);
     if (!s) throw new Error(`Unknown server id ${serverId}`);
@@ -80,7 +89,7 @@ export async function getPool(serverId, kind = 'control') {
     let p = byServer.get(serverId);
     if (!p) {
         const s = loadServer(serverId);
-        const pool = new sql.ConnectionPool(poolConfig(s, POOLS[kind]));
+        const pool = new sql.ConnectionPool(serverConfig(s, POOLS[kind]));
         pool.on('error', (err) => log.warn('SQL pool error', { serverId, pool: kind, err }));
         p = pool.connect().catch((err) => {
             byServer.delete(serverId);
@@ -179,7 +188,7 @@ export function readQuery(serverId, text, params = {}, opts = {}) {
  */
 export async function withDedicated(serverId, fn, { connectTimeoutMs = 15000 } = {}) {
     const s = loadServer(serverId);
-    const pool = new sql.ConnectionPool(poolConfig(s, { connectTimeoutMs, max: 1 }));
+    const pool = new sql.ConnectionPool(serverConfig(s, { connectTimeoutMs, max: 1 }));
     pool.on('error', () => {});
     await pool.connect();
     try {
@@ -221,7 +230,7 @@ export const JOB_SET_OPTIONS = Object.freeze({
  * The caller closes it, which also ends anything the batch left open.
  */
 export async function openJobConnection(serverId, database) {
-    const base = poolConfig(loadServer(serverId), { max: 1 });
+    const base = serverConfig(loadServer(serverId), { max: 1 });
     const pool = new sql.ConnectionPool({
         ...base,
         database,
