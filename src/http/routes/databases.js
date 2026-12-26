@@ -40,6 +40,8 @@ function testRestoreSummary(db) {
     };
 }
 
+const MAX_DESCRIPTION = 200; // public/views/database.js has the same limit
+
 function mustGet(id) {
     const db = databases.get(id);
     if (!db || db.status !== 'managed') throw new HttpError(404, 'Database not found or not managed');
@@ -59,6 +61,7 @@ function brief(db) {
         id: db.id,
         name: db.name,
         label: dbLabel(db),
+        description: db.description,
         system: isSystem(db, primary ? health.dbState(primary.server_id, db.name) : null),
         primary: primary ? { server_id: primary.server_id, server_name: primary.server_name } : null,
         has_secondaries: rows.some((r) => r.role !== 'primary'),
@@ -91,6 +94,7 @@ function summary(db) {
         id: db.id,
         name: db.name,
         label: dbLabel(db),
+        description: db.description,
         family_guid: db.family_guid,
         created_at: db.created_at,
         // Backups only: on this one server, never shipped, failed over or restored (engine/backup-rules.js).
@@ -273,6 +277,20 @@ export function databaseRoutes(router) {
         evaluateSoon();
         events.add('info', 'foreign-backup', `Backup taken outside Mostly-On acknowledged (backup set ${ctx.params.uuid})`, { actor: actorOf(ctx) });
         return { ok: true };
+    });
+
+    // What the database is, in a person's own words: one line, or empty for none.
+    router.put('/api/databases/:id/description', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const text = ctx.body?.description ?? '';
+        if (typeof text !== 'string') throw new HttpError(400, 'description must be text');
+        const description = text.replace(/\s+/g, ' ').trim() || null;
+        if (description?.length > MAX_DESCRIPTION) throw new HttpError(400, `description must be at most ${MAX_DESCRIPTION} characters`);
+        if (description === db.description) return summary(db);
+        const updated = databases.setDescription(db.id, description);
+        events.add('info', 'database', description ? `Description of ${dbLabel(db)} set to "${description}"` : `Description of ${dbLabel(db)} removed`, { databaseId: db.id, actor: actorOf(ctx) });
+        publish('database.changed', { databaseId: db.id });
+        return summary(updated);
     });
 
     // A database's own retention days; null (or empty) = use the global value.

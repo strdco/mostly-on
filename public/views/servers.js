@@ -1,6 +1,6 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
-import { stateText, stateBadge, chainBadge, patchBadge } from './overview.js';
+import { stateText, stateBadge, chainBadge, patchBadge, databaseLink } from './overview.js';
 import { encryptionChip, encryptionCell } from './certificate.js';
 import { spaceLevel, spaceText, spaceShort, dbSize, SPACE_RULE } from './space.js';
 import { historyPanel } from './activity.js';
@@ -496,7 +496,7 @@ function serverDatabasesTable(roles, hh) {
             {
                 label: 'Database',
                 header: true,
-                cell: (x) => [x.role ? h('a', { href: `#/databases/${x.role.database_id}` }, x.name) : x.name, isSystem(x.live) ? [' ', badge('system')] : null],
+                cell: (x) => [x.role ? databaseLink({ id: x.role.database_id, name: x.name, description: x.role.database_description }) : x.name, isSystem(x.live) ? [' ', badge('system')] : null],
             },
             { label: 'Role', cell: (x) => roleBadge(x.role) },
             { label: 'Shipping', cell: (x) => shippingCell(x.role) },

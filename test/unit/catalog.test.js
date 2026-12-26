@@ -409,10 +409,54 @@ test('GET /api/databases?brief=1: the same databases as the full list, with only
 
     const primary = { server_id: a.id, server_name: 'a' };
     assert.deepEqual(brief, [
-        { id: sales.id, name: 'Sales', label: 'Sales', system: false, primary, has_secondaries: true },
-        { id: master.id, name: 'master', label: 'master on a', system: true, primary, has_secondaries: false },
+        { id: sales.id, name: 'Sales', label: 'Sales', description: null, system: false, primary, has_secondaries: true },
+        { id: master.id, name: 'master', label: 'master on a', description: null, system: true, primary, has_secondaries: false },
     ]);
     const full = await list({});
     assert.deepEqual(full.map((d) => [d.id, d.label, d.system]), brief.map((d) => [d.id, d.label, d.system]));
+    closeDb();
+});
+
+test('PUT /api/databases/:id/description: one trimmed line, shown wherever the database is listed; audited', async () => {
+    openDb(':memory:');
+    const key = crypto.randomBytes(32);
+    const a = servers.create(servers.validate({ name: 'a', host: 'a', username: 'u', password: 'p', sql_backup_root: '/b' }), key);
+    const db = databases.manage({ name: 'md_01', familyGuid: null, primaryServerId: a.id });
+    const router = new Router();
+    databaseRoutes(router);
+    const put = (description, id = db.id) =>
+        router.match('PUT', `/api/databases/${id}/description`).route.handler({ body: { description }, query: {}, params: { id: String(id) }, session: { username: 'daniel' } });
+    const list = (query) => router.match('GET', '/api/databases').route.handler({ query, params: {} });
+    const audit = () => getDb().prepare("SELECT actor, message FROM events WHERE message LIKE 'Description of%' ORDER BY id").all();
+
+    //SUT
+    assert.equal((await put('  Contoso,\n production ')).description, 'Contoso, production');
+
+    assert.equal((await list({ brief: '1' }))[0].description, 'Contoso, production');
+    assert.equal((await list({}))[0].description, 'Contoso, production');
+    assert.equal(databases.replicasOnServer(a.id)[0].database_description, 'Contoso, production');
+    await put('Contoso, production'); // unchanged: not another line in the audit trail
+    assert.deepEqual(audit(), [{ actor: 'daniel', message: 'Description of md_01 set to "Contoso, production"' }]);
+
+    await put('x'.repeat(200));
+    await assert.rejects(put('x'.repeat(201)), (e) => e.status === 400);
+    await assert.rejects(put(42), (e) => e.status === 400);
+    await assert.rejects(put('x', 99), (e) => e.status === 404);
+    assert.equal((await put(' ')).description, null);
+    assert.equal(audit().at(-1).message, 'Description of md_01 removed');
+    closeDb();
+});
+
+test('a description survives Stop managing, but not a drop: the name may be another database by then', () => {
+    openDb(':memory:');
+    const key = crypto.randomBytes(32);
+    const a = servers.create(servers.validate({ name: 'a', host: 'a', username: 'u', password: 'p', sql_backup_root: '/b' }), key);
+    const manage = () => databases.manage({ name: 'md_01', familyGuid: null, primaryServerId: a.id });
+    const db = manage();
+    databases.setDescription(db.id, 'Contoso');
+    databases.unmanage(db.id);
+    assert.equal(manage().description, 'Contoso');
+    databases.unmanage(db.id, { stoppedBy: 'dropped' });
+    assert.equal(manage().description, null);
     closeDb();
 });

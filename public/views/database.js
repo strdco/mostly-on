@@ -28,6 +28,38 @@ async function useDefaultSchedule(db, s) {
     return ok;
 }
 
+const MAX_DESCRIPTION = 200; // src/http/routes/databases.js has the same limit
+
+/** What the database is, in the person's own words, for names that do not tell. */
+function descriptionDialog(db) {
+    const input = h('input', { type: 'text', name: 'description', maxlength: MAX_DESCRIPTION, autocomplete: 'off', autofocus: true, value: db.description ?? '' });
+    return formDialog({
+        title: `Description of ${db.label ?? db.name}`,
+        fields: [field('Description', input, 'What this database is, such as the customer or application it belongs to. It shows behind an (i) next to the database name on the Overview. Leave it empty for none.')],
+        onOpen: ({ form, submit }) =>
+            // Enter saves: by itself it would press the form's first button, Cancel.
+            input.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                if (e.isComposing || e.keyCode === 229) return; // Enter that picks a word in an input method (Safari: keyCode 229)
+                form.requestSubmit(submit);
+            }),
+        onSubmit: (v) => put(`/api/databases/${db.id}/description`, { description: v.description }),
+    });
+}
+
+/** The line under the page's heading: the description, and the button to write or change it. */
+function descriptionLine(db, reload) {
+    const edit = async () => {
+        if (await descriptionDialog(db)) reload();
+    };
+    return h(
+        'div.db-description',
+        db.description ? h('span', db.description) : null,
+        h('button.link', { type: 'button', onclick: edit }, db.description ? ['Edit', h('span.visually-hidden', ' description')] : 'Add description'),
+    );
+}
+
 const uid = () => Math.random().toString(36).slice(2, 9);
 
 // --- test restores -------------------------------------------------------------------
@@ -1020,6 +1052,7 @@ export function databaseView(id) {
         clear(root).append(
             ...[
             h('h1', db.label ?? db.name, db.backup_only ? [' ', backupOnlyTag(db)] : null),
+            descriptionLine(db, load),
             // Backups only: never shipped or restored, so no Restore… and no Add secondary.
             h(
                 'div.actions',

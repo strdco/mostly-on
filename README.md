@@ -275,6 +275,7 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   ![With a 60-minute delay and log backups every 15 minutes, a delayed secondary is always between 60 and 75 minutes old](docs/images/delayed-secondary.png)
 - **Retention.** Old backup files are deleted after the number of days you define (Settings), per backup type; a database can have its own, overriding, values. Files required by a secondary are always kept even after the retention period. Backups from dropped databases are subject to the same retention policies. A database you stop managing yourself keeps its files until you delete them.
 - FULL backups are always kept at least as long as DIFF and LOG backups, as those would be useless without the FULL they build on; Mostly-On will refuse settings that would break this rule.
+- **Descriptions.** When a name like `md_01` doesn't tell you what a database is, press **Add description** on the database's page and write it down: the customer, say. An **(i)** next to the database's name on the Overview and on the server's page then shows it as a tooltip. A database dropped and created again under the same name starts without one.
 - **Alerts.** Mostly-On alerts you once when a problem starts, then reminds you every few hours while it lasts, and sends one notice when it is resolved. Alerts cover:
   - a server is unreachable;
   - a database is not in the state it should be (not while a database on a server with automatic management is gone: that is a drop, most likely, and an event says so);

@@ -7,7 +7,7 @@ import { dbLabel, isSystemName, manageKind } from '../../engine/backup-rules.js'
 // it belongs to that one server. NULL = log shipped, identified by name on every server.
 const DB_COLS = `d.id, d.name, d.family_guid, d.status, d.owner_sid, d.owner_name, d.owner_fallback,
     d.retention_full_days, d.retention_diff_days, d.retention_log_days, d.created_at, d.updated_at,
-    d.backup_only_server_id, bs.name AS backup_only_server_name, d.stopped_by, d.auto_seed`;
+    d.backup_only_server_id, bs.name AS backup_only_server_name, d.stopped_by, d.auto_seed, d.description`;
 const DB_FROM = 'databases AS d LEFT JOIN servers AS bs ON bs.id=d.backup_only_server_id';
 
 export function list({ includeUnmanaged = false } = {}) {
@@ -49,6 +49,12 @@ export function setRetention(id, { full, diff, log }) {
     getDb()
         .prepare('UPDATE databases SET retention_full_days=?, retention_diff_days=?, retention_log_days=?, updated_at=? WHERE id=?')
         .run(full, diff, log, nowIso(), id);
+    return get(id);
+}
+
+/** What the database is, in a person's own words (null = nothing). */
+export function setDescription(id, description) {
+    getDb().prepare('UPDATE databases SET description=?, updated_at=? WHERE id=?').run(description, nowIso(), id);
     return get(id);
 }
 
@@ -110,7 +116,7 @@ export function replica(databaseId, serverId) {
 export function replicasOnServer(serverId) {
     return getDb()
         .prepare(
-            `SELECT ${REPLICA_COLS}, d.name AS database_name, d.backup_only_server_id,
+            `SELECT ${REPLICA_COLS}, d.name AS database_name, d.description AS database_description, d.backup_only_server_id,
                     (SELECT group_concat(name, ', ') FROM (
                         SELECT ss.name FROM database_replicas AS o JOIN servers AS ss ON ss.id=o.server_id
                         WHERE o.database_id=r.database_id AND o.role='secondary' ORDER BY ss.name COLLATE NOCASE)) AS secondary_names
@@ -220,7 +226,8 @@ function defaultSchedules(databaseId, { fullOnly = false } = {}) {
 
 /**
  * Start managing a database with the given primary. Re-managing a previously
- * unmanaged database keeps its history but resets its replicas.
+ * unmanaged database keeps its history but resets its replicas. It keeps its
+ * description too, unless it was dropped: the name may be another database now.
  * backupOnly: backed up on this server only (system databases, and databases
  * not in FULL recovery); fullOnly: master (a FULL schedule only).
  */
@@ -232,6 +239,7 @@ export function manage({ name, familyGuid, primaryServerId, backupOnly = false, 
             getDb()
                 .prepare("UPDATE databases SET status='managed', family_guid=?, stopped_by=NULL, auto_seed=?, updated_at=? WHERE id=?")
                 .run(familyGuid, autoSeed ? 1 : 0, now, row.id);
+            if (row.stopped_by === 'dropped') setDescription(row.id, null);
             getDb().prepare('DELETE FROM database_replicas WHERE database_id=?').run(row.id);
         } else {
             const info = getDb()
