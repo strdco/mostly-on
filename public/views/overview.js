@@ -32,6 +32,17 @@ export function patchBadge(s, { withYear = false, withBuild = false } = {}) {
     return tipBadge(withYear ? `${p.year} ${p.label}` : p.label, p.color, withBuild ? `${s.product_version}: ${p.tip}` : p.tip);
 }
 
+/**
+ * A managed database's name, linked to its page. With a description (written on
+ * that page), an (i) button after the name shows it as a tooltip.
+ */
+export function databaseLink({ id, name, description }) {
+    const link = h('a', { href: `#/databases/${id}` }, name);
+    if (!description) return link;
+    const info = h('button.info-tip', { type: 'button' }, h('span', { 'aria-hidden': 'true' }, 'i'), h('span.visually-hidden', `Description of ${name}`));
+    return [link, info, tooltip(info, description, { toggle: true }).tip];
+}
+
 /** Plain-language state of one copy of a database, coloured by whether it is what its role needs. */
 export function stateText(live, role) {
     if (!live) return 'not found';
@@ -583,7 +594,7 @@ export function overviewView() {
                             h(
                                 'div.db-name',
                                 manageControl({ state: d.has_secondaries ? 'shipped' : 'local', system: d.system, who: d.label, reason: 'The details of this database are still loading.' }),
-                                h('span', h('a', { href: `#/databases/${d.id}` }, d.name)),
+                                h('span', databaseLink(d)),
                             ),
                     },
                     { label: 'Health', cell: placeholder },
@@ -833,7 +844,7 @@ export function overviewView() {
               });
         const size = d.size != null ? [' ', h('span.db-size', { title: `Data and log files on ${d.server_name}` }, dbSize(d.size))] : null;
         // The "backups only" tag goes under Secondaries.
-        if (d.managed) return h('div.db-name', sw, h('span', h('a', { href: `#/databases/${d.id}` }, d.name), size));
+        if (d.managed) return h('div.db-name', sw, h('span', databaseLink(d), size));
         return h('div.db-name', sw, h('span', d.name, size), rowMenu(d));
     }
 

@@ -306,6 +306,40 @@ button:disabled, button[aria-disabled="true"] { opacity: 0.55; cursor: not-allow
 .db-name { display: flex; align-items: center; gap: 0.6rem; }
 /* A database's size beside its name: small print, kept on one line. */
 .db-size { font-size: 0.8rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The (i) after the name of a database with a description, which its tooltip shows
+   (overview.js databaseLink()). The button is larger than the circle, to be easy to
+   hit; the negative margin keeps it from making the row taller. */
+button.info-tip {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    min-block-size: auto;
+    margin-block: -0.25rem;
+    margin-inline-start: 0.15rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    vertical-align: middle;
+    cursor: help;
+}
+button.info-tip > span:first-child {
+    display: grid;
+    place-items: center;
+    inline-size: 1rem;
+    block-size: 1rem;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+    font: 700 0.7rem/1 ui-serif, Georgia, serif;
+}
+button.info-tip:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--accent); }
+button.info-tip:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-radius: 50%; }
+/* The description under the heading of a database's page. */
+h1:has(+ .db-description) { margin-block-end: 0.15rem; }
+.db-description { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; }
+.db-description > span { color: var(--muted); overflow-wrap: anywhere; min-inline-size: 0; }
+.db-description > button.link:first-child { padding-inline-start: 0; }
 input.switch {
     appearance: none;
     flex: none;
