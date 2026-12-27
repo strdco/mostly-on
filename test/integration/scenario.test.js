@@ -34,7 +34,17 @@ const ids = {}; // server name -> id
 const q = (server, text, params) => sqlQuery(secrets.saPassword, server, text, params);
 const rowCount = async (server, note) =>
     (await q(server, `SELECT COUNT(*) AS n FROM ${DB}.dbo.orders WHERE note=@note;`, { note }))[0].n;
-const dbState = async (server) => (await q(server, 'SELECT state_desc FROM sys.databases WHERE name=@name;', { name: DB }))[0]?.state_desc ?? null;
+/**
+ * A database's state (null if it is not there). Express opens a database with AUTO_CLOSE on first
+ * use, and it shows as RECOVERING for a moment: then it looks again.
+ */
+async function dbState(server, name = DB) {
+    for (let i = 0; ; i++) {
+        const state = (await q(server, 'SELECT state_desc FROM sys.databases WHERE name=@name;', { name }))[0]?.state_desc ?? null;
+        if (state !== 'RECOVERING' || i === 40) return state;
+        await sleep(500);
+    }
+}
 const replica = async (serverName) => (await api.get(`/api/databases/${dbId}`)).replicas.find((r) => r.server_name === serverName);
 const primaryName = async () => (await replica('sql1'))?.role === 'primary' ? 'sql1' : 'sql2';
 const dbOwner = async (server) => (await q(server, 'SELECT SUSER_SNAME(owner_sid) AS owner FROM sys.databases WHERE name=@name;', { name: DB }))[0]?.owner ?? null;
@@ -904,7 +914,7 @@ test('9. paired servers manage new databases by themselves, and stop managing dr
 
 test('10. a database moves to another server and back; a move can be cancelled', async () => {
     const NAME = 'ItMove';
-    const onServer = async (server) => (await q(server, 'SELECT state_desc AS s FROM sys.databases WHERE name=@name;', { name: NAME }))[0]?.s ?? null;
+    const onServer = (server) => dbState(server, NAME);
     const insert = (server, note) => q(server, `INSERT INTO ${NAME}.dbo.notes (note) VALUES (@note);`, { note });
     const notes = async (server) => (await q(server, `SELECT note FROM ${NAME}.dbo.notes ORDER BY id;`)).map((r) => r.note);
     await q('sql1', `CREATE DATABASE ${NAME}; ALTER DATABASE ${NAME} SET RECOVERY FULL;`);

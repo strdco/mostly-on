@@ -77,7 +77,8 @@ export function familyFiles(db) {
 export function restoreRange(databaseId) {
     const { db, primary, primaryServer } = managedDb(databaseId);
     const r = restorableRange({ files: familyFiles(db), lineage: forks.lineage(db.id) });
-    const primaryUp = !!health.getHealth(primary.server_id)?.ok && health.dbState(primary.server_id, db.name)?.state === 'ONLINE';
+    // RECOVERING: most likely opening after AUTO_CLOSE (Express) when the health check looked. The restore itself waits for ONLINE.
+    const primaryUp = !!health.getHealth(primary.server_id)?.ok && ['ONLINE', 'RECOVERING'].includes(health.dbState(primary.server_id, db.name)?.state);
     return {
         database: db.name,
         primary: { server_id: primaryServer.id, name: primaryServer.name, ok: primaryUp, tz_offset_minutes: health.getHealth(primaryServer.id)?.info?.tzOffsetMinutes ?? null },
@@ -368,7 +369,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
             guidance: 'Nothing has changed yet. Fix the problem named in the error and resume, or mark the operation resolved.',
             check: (ctx) => (ctx.state.tailFileId ? 'Already checked' : false),
             run: async (ctx) => {
-                const p = await live(primaryServer);
+                const p = await inspect.dbRestoreStateStarted(primaryServer.id, db.name);
                 if (!p || p.state !== 'ONLINE' || p.standby) throw new Error(`${db.name} is ${p ? p.state : 'missing'} on ${primaryServer.name}; a rollback needs it ONLINE`);
                 const range = restorableRange({ files: familyFiles(db), lineage: forks.lineage(db.id) });
                 if (!range.from || new Date(at).getTime() < new Date(range.from).getTime()) throw new Error(`${at} can no longer be restored: ${range.problem ?? `the oldest point in time is ${range.from}`}`);
@@ -445,7 +446,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
                     onInfo: (m) => ctx.progress(m),
                     priority: true, // a rollback never waits for a free connection
                 });
-                const l = await live(primaryServer);
+                const l = await inspect.dbRestoreStateStarted(primaryServer.id, db.name);
                 if (l?.state !== 'ONLINE') throw new Error(`${db.name} is ${l?.state ?? 'missing'} on ${primaryServer.name} after recovery`);
                 return `${db.name} is online on ${primaryServer.name}; ${ownerNote(db, primaryServer, owner, r.recordset[0], { category: 'restore', whose: `the owner of ${db.name}` })}`;
             },

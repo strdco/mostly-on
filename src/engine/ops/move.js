@@ -129,7 +129,12 @@ export async function movePreflight(databaseId, toServerId) {
         throw fail(409, `${to.name} already has a database called ${db.name}${pf.existsOnTarget.sameDatabase ? ' (an older copy of this one)' : ''}. A move never overwrites a database: drop or rename that one first.`);
     }
 
-    const live = health.dbState(from.id, db.name);
+    let live = health.dbState(from.id, db.name);
+    if (live?.state === 'RECOVERING') {
+        // Opening after AUTO_CLOSE (Express) at the moment of the health check, most likely.
+        const now = await inspect.dbRestoreStateStarted(from.id, db.name).catch(() => null);
+        if (now) live = { ...live, state: now.state };
+    }
     if (!live || live.state !== 'ONLINE') throw fail(409, `${db.name} is ${live?.state ?? 'missing'} on ${from.name}; it has to be online to be moved.`);
     if (live.recoveryModel && live.recoveryModel !== 'FULL') throw fail(409, `${db.name} is in ${live.recoveryModel} recovery. Switch it to FULL recovery first: a move copies the last changes with log backups.`);
 
@@ -308,7 +313,7 @@ function moveSteps({ db, from, to, params }) {
                 if (primaryId() !== to.id) throw new Error(`${to.name} is not the primary of ${db.name} any more, so the copy on ${from.name} is left alone`);
                 if (params.oldCopy !== 'drop') return `${from.name} is a secondary now, and receives the log backups from ${to.name}`;
                 // The last look before the old files go.
-                const live = await inspect.dbRestoreState(to.id, db.name);
+                const live = await inspect.dbRestoreStateStarted(to.id, db.name);
                 if (live?.state !== 'ONLINE' || live.standby) throw new Error(`${db.name} is ${live?.state ?? 'missing'} on ${to.name}, so the old copy on ${from.name} is not dropped`);
                 return dropCopy(db, from);
             },

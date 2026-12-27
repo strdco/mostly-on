@@ -128,6 +128,9 @@ export async function waitWhileStartingUp(read, { waitMs = 20_000, pollMs = 1_00
 /** dbBackupState(), once the database has finished starting up (or after 20 s). */
 export const dbBackupStateStarted = (serverId, dbName) => waitWhileStartingUp(() => dbBackupState(serverId, dbName));
 
+/** dbRestoreState(), likewise: for anything that stops when a database is not ONLINE. */
+export const dbRestoreStateStarted = (serverId, dbName) => waitWhileStartingUp(() => dbRestoreState(serverId, dbName));
+
 /**
  * Whether the server is ready for Mostly-On: the signed helper procedures at
  * the version this controller needs, and the read permissions.

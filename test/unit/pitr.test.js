@@ -5,7 +5,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { restorableRange, pointInTimePlan, stopReached, stopAtLocal, latestChain } from '../../src/engine/chain.js';
 import { copyMoves, inPlaceMoves } from '../../src/engine/restore-plan.js';
-import { checkPointInTime } from '../../src/engine/ops/pitr.js';
+import { checkPointInTime, restoreRange } from '../../src/engine/ops/pitr.js';
+import crypto from 'node:crypto';
+import { openDb, closeDb } from '../../src/store/db.js';
+import * as servers from '../../src/store/repos/servers.js';
+import * as databases from '../../src/store/repos/databases.js';
+import * as health from '../../src/engine/health.js';
 
 const at = (min, sec = 0) => new Date(Date.UTC(2026, 10, 21, 12, min, sec)).toISOString();
 let nextId = 1;
@@ -203,4 +208,21 @@ test('a test restore fails with the reason when there is no FULL, or a log backu
     assert.match(gap.problem, /Some log backups after Sales\/FULL\/f\d+ cannot be restored: A log backup is missing/);
     const gone = latestChain({ files: [full, file('LOG', 100, 200, 10, { status: 'missing' })] });
     assert.match(gone.problem, /missing from disk/);
+});
+
+test('a primary that is just opening its database (AUTO_CLOSE on Express) counts as up; one with a real problem does not', () => {
+    openDb(':memory:');
+    try {
+        const s = servers.create(servers.validate({ name: 'sql1', host: 'sql1', username: 'u', password: 'p', sql_backup_root: '/b' }), crypto.randomBytes(32));
+        const db = databases.manage({ name: 'Sales', familyGuid: null, primaryServerId: s.id });
+        for (const [state, up] of [['ONLINE', true], ['RECOVERING', true], ['SUSPECT', false], ['RECOVERY_PENDING', false], ['OFFLINE', false]]) {
+            health._setForTests(s.id, { ok: true, databases: [{ name: 'Sales', state }] });
+            assert.equal(restoreRange(db.id).primary.ok, up, state);
+        }
+        health._setForTests(s.id, { ok: false, databases: [{ name: 'Sales', state: 'ONLINE' }] });
+        assert.equal(restoreRange(db.id).primary.ok, false, 'unreachable');
+        health.forget(s.id);
+    } finally {
+        closeDb();
+    }
 });
