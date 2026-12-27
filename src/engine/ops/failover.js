@@ -84,7 +84,7 @@ export async function failoverPreview(databaseId, targetServerId) {
     let primaryLive = ph?.ok ? health.dbState(oldServer.id, db.name) : null;
     if (ph?.ok) {
         try {
-            const p = await inspect.dbRestoreState(oldServer.id, db.name);
+            const p = await inspect.dbRestoreStateStarted(oldServer.id, db.name);
             primaryLive = p ? { state: p.state, isInStandby: p.standby } : null;
         } catch {
             /* keep the snapshot */
@@ -226,7 +226,7 @@ function recoverStep(db, target) {
                 priority: true, // failovers never wait for a free connection
                 onInfo: (m) => ctx.progress(m),
             });
-            const live = await inspect.dbRestoreState(target.id, db.name);
+            const live = await inspect.dbRestoreStateStarted(target.id, db.name);
             if (live?.state !== 'ONLINE') throw new Error(`${db.name} is ${live?.state ?? 'missing'} on ${target.name} after recovery`);
             return `${db.name} is online on ${target.name}; ${ownerNote(db, target, owner, r.recordset[0])}`;
         },
@@ -244,7 +244,7 @@ function plannedSteps({ db, oldServer, target, holder }) {
             label: `Check ${oldServer.name} and ${target.name}`,
             guidance: `Nothing has changed yet; ${oldServer.name} is still the primary. Fix the problem named in the error and resume, or mark the operation resolved.`,
             run: async (ctx) => {
-                const p = await live(oldServer);
+                const p = await inspect.dbRestoreStateStarted(oldServer.id, db.name);
                 if (!p || p.state !== 'ONLINE' || p.standby) throw new Error(`${db.name} is ${p ? p.state : 'missing'} on ${oldServer.name}; a planned failover needs it ONLINE (fail over without a tail-log backup instead)`);
                 const t = await live(target);
                 const problem = checkLive(db, target, t);
