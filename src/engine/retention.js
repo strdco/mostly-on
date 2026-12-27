@@ -11,6 +11,7 @@ import * as testRestores from '../store/repos/test-restores.js';
 import * as events from '../store/repos/events.js';
 import * as settings from '../store/repos/settings.js';
 import * as health from './health.js';
+import * as growth from './growth.js';
 import * as P from '../sql/privileged.js';
 import { sqlErrorText } from '../sql/pool.js';
 import { retentionPlan } from './chain.js';
@@ -165,6 +166,7 @@ export async function runAll({ dryRun = false, actor = null } = {}) {
         if (purged) log.info('Purged routine operation records (backups, scheduled job runs and test restores)', { count: purged });
         const pruned = testRestores.pruneRuns(new Date(Date.now() - TEST_RESTORE_HISTORY_DAYS * 86400_000).toISOString());
         if (pruned) log.info('Purged old test restore results', { count: pruned });
+        growth.prune();
         await purgeMsdbHistory();
     }
     return results;

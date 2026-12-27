@@ -21,6 +21,10 @@
 //   op:<id>               a seed, reseed or failover failed or was interrupted
 //   disk:<srv>:<volume>   little free space where a server keeps database files (public/views/space.js:
 //                         warning when amber, error when red)
+//                         also a warning when it is full within 7 days at the rate it grows (engine/growth.js)
+//   size:<srv>:<db>       its data files reach the size limit of SQL Server Express within 14 days, or are
+//                         close to it already (engine/growth.js); reminders once a day, as for a volume that
+//                         still has room
 //   share:<path>          little free space on the backup share, as the controller sees it (same limits;
 //                         SHARE_ACCESS=filesystem only: with sql the free space is not read)
 //   sharefull:<srv>       backups on a server failed because their destination is full (any platform,
@@ -52,7 +56,7 @@ import * as schedules from '../store/repos/schedules.js';
 import * as testRestores from '../store/repos/test-restores.js';
 import { backupsText } from '../engine/ops/test-restore.js';
 import { lagLimits, delayedGap } from '../../public/views/lag.js';
-import { spaceLevel, spaceText } from '../../public/views/space.js';
+import { spaceLevel, spaceText, aboutDays, sizeLimitText } from '../../public/views/space.js';
 import { certificateLevel, certificateProblem } from '../../public/views/certificate.js';
 import { certificateOf } from '../sql/certificate.js';
 import * as diskSpace from '../engine/disk-space.js';
@@ -64,7 +68,8 @@ import { createMemo, decide, formatBatch, formatDuration } from './alert-state.j
 
 const OP_TITLES = { seed: 'Adding a secondary', reseed: 'Reinitialize', planned_failover: 'Failover', forced_failover: 'Forced failover', switchover_all: 'Fail over all databases' };
 const RESOLVED_KEEP_DAYS = 90;
-const CERTIFICATE_REMINDER_MS = 86_400_000;
+// Something that is days away: a reminder a day.
+const DAILY_REMINDER_MS = 86_400_000;
 // Conditions a person clears (Mark resolved, Acknowledge): no flapping, so no resolve debounce.
 const INSTANT_KINDS = new Set(['operation', 'foreign_backup']);
 
@@ -136,7 +141,7 @@ export function collectConditions() {
         }
         // Also while it is unreachable: an expired certificate may be why.
         const cert = certificateProblem(s, certificateOf(s));
-        if (cert) add({ ...cert, key: `cert:${s.id}`, kind: 'certificate', serverId: s.id, link: link.server(s.id), reminderMs: CERTIFICATE_REMINDER_MS });
+        if (cert) add({ ...cert, key: `cert:${s.id}`, kind: 'certificate', serverId: s.id, link: link.server(s.id), reminderMs: DAILY_REMINDER_MS });
         // SHARE_ACCESS=sql: a server that does not reach the shared backup folder (share is null otherwise).
         if (h?.ok && h.share?.reachable === false) {
             add({
@@ -152,7 +157,8 @@ export function collectConditions() {
         }
     }
 
-    // Free disk space: where each reachable server keeps database files, and the backup share.
+    // Room to grow: free disk space where each reachable server keeps database files, and on the
+    // backup share, and the size limit of SQL Server Express.
     const low = (v) => ({ warn: 'warn', err: 'error' })[spaceLevel(v)] ?? null;
     for (const s of serversRepo.list()) {
         if (!reachable.has(s.id)) continue;
@@ -163,9 +169,25 @@ export function collectConditions() {
                 key: `disk:${s.id}:${v.mount}`,
                 kind: 'disk_space',
                 severity,
-                message: `On ${s.name}, ${v.mount} has ${spaceText(v)}. It holds files of ${someNames(v.databases)}: when it is full, they cannot grow, and restores there fail.`,
+                message: `On ${s.name}, ${v.mount} has ${spaceText(v)}.${v.daysLeft == null ? '' : ` At the rate it grows, it is full in ${aboutDays(v.daysLeft)}.`} It holds files of ${someNames(v.databases)}: when it is full, they cannot grow, and restores there fail.`,
                 serverId: s.id,
                 link: link.server(s.id),
+                ...(spaceLevel({ ...v, daysLeft: null }) === 'ok' ? { reminderMs: DAILY_REMINDER_MS } : {}),
+            });
+        }
+        for (const d of health.getHealth(s.id).databases ?? []) {
+            if (!d.sizeLimit) continue;
+            const id = databases.replicasOnServer(s.id).find((r) => r.database_name.toLowerCase() === d.name.toLowerCase())?.database_id ?? null;
+            if (id != null && pendingDrop(id)) continue;
+            add({
+                key: `size:${s.id}:${d.name}`,
+                kind: 'size_limit',
+                severity: 'warn',
+                message: sizeLimitText(d.sizeLimit, `${d.name} on ${s.name}`),
+                databaseId: id,
+                serverId: s.id,
+                link: link.server(s.id),
+                reminderMs: DAILY_REMINDER_MS,
             });
         }
     }

@@ -5,7 +5,7 @@ import { lagLimits, delayText, restoresPaused, delayedGap } from './lag.js';
 import { describeSchedule } from './schedule.js';
 import { unmanagedHealth, unmanagedNotApplicable, backupsNotNeeded, RECENT_BACKUP_DAYS, RECENT_LOG_HOURS } from './unmanaged.js';
 import { certificateChip } from './certificate.js';
-import { spaceLevel, spaceShort, dbSize, SPACE_RULE } from './space.js';
+import { spaceLevel, spaceShort, fullSoon, dbSize, sizeLimitShort, sizeLimitText, VOLUME_RULE } from './space.js';
 
 // As in engine/backup-rules.js (the dashboard does not import engine code).
 const ONLY_FULL_MASTER = 'Mostly-On takes only full backups of master, and of databases in SIMPLE or BULK_LOGGED recovery.';
@@ -427,8 +427,16 @@ export function lowVolumes(server, dbName = null) {
 }
 
 const DISK_HELP =
-    'Little free space is left where the files of this database are. When a volume is full, the database cannot grow, so changes to it fail, and restores on a secondary stop. ' +
-    `${SPACE_RULE} Every volume is listed on its server's page.`;
+    'Little free space is left where the files of this database are, or it will run out soon at the rate it is used. When a volume is full, the database cannot grow, so changes to it fail, and restores on a secondary stop. ' +
+    `${VOLUME_RULE} Every volume is listed on its server's page.`;
+
+/** A database on a server (from /api/servers), as its last health check saw it; null if it did not. */
+const liveOn = (server, name) => server?.health?.databases?.find((x) => x.name.toLowerCase() === name.toLowerCase()) ?? null;
+
+/** The amber "size limit" chip of a database close to what SQL Server Express allows; null for any other. */
+export function sizeLimitChip(live, serverName) {
+    return live?.sizeLimit ? tipBadge('size limit', 'warn', sizeLimitText(live.sizeLimit, `${live.name} on ${serverName}`)) : null;
+}
 
 /** The "dropped" chip's tooltip: what happens to a database gone from a server that manages its databases automatically. */
 function droppedHelp(d) {
@@ -445,9 +453,9 @@ function droppedHelp(d) {
 /**
  * Overall health of one database row: 'ok' | 'warn' | 'err', with the reasons
  * in words (colour is never the only signal), and help for a label that needs
- * explaining. servers (/api/servers): for the free space where its files are.
- * When that is the only problem, the label says "disk space" instead of
- * "warning" or "error".
+ * explaining. servers (/api/servers): for the free space where its files are,
+ * and its size. When one of those is the only problem, the label says "disk
+ * space" or "size limit" instead of "warning" or "error".
  */
 export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
     // Gone from a server that manages its databases automatically: no alerts, no backups, and
@@ -459,11 +467,11 @@ export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
     }
     const reasons = [];
     let level = 0;
-    let onlyDisk = true;
-    const flag = (lvl, text, { disk = false } = {}) => {
+    const about = new Set(); // what the problems are about: 'disk', 'size' or 'other'
+    const flag = (lvl, text, what = 'other') => {
         level = Math.max(level, lvl);
         reasons.push(text);
-        if (!disk) onlyDisk = false;
+        about.add(what);
     };
     // Starting up counts only once it lasts: then its db_state alert is active (after the alert debounce).
     const stateAlert = alerts.some((a) => a.database_id === d.id && a.kind === 'db_state' && a.server_id === d.primary?.server_id);
@@ -504,16 +512,18 @@ export function dbHealth(d, alerts, thresholdMinutes, servers = []) {
     else if (lastTest?.checkdb === 'failed') flag(1, 'CHECKDB could not finish in its last test restore');
     // Without secondaries (backups only), a log backup taken elsewhere only matters for a restore by hand.
     if (d.foreignLogBackups) flag(d.backup_only ? 1 : 2, 'log backup taken outside Mostly-On');
-    const mine = alerts.filter((a) => a.database_id === d.id);
+    const mine = alerts.filter((a) => a.database_id === d.id && a.kind !== 'size_limit'); // that one has its own line, below
     if (mine.length) flag(mine.some((a) => a.severity === 'error') ? 2 : 1, `${mine.length} active alert${mine.length === 1 ? '' : 's'}`);
     // Free space where its files are, on each of its servers.
     for (const r of d.replicas) {
         for (const v of lowVolumes(servers.find((s) => s.id === r.server_id), d.name)) {
-            flag(v.level === 'err' ? 2 : 1, `on ${r.server_name}, ${v.mount} has ${spaceShort(v)}`, { disk: true });
+            flag(v.level === 'err' ? 2 : 1, `on ${r.server_name}, ${v.mount} has ${spaceShort(v)}${fullSoon(v)}`, 'disk');
         }
     }
-    const disk = level && onlyDisk;
-    return { kind: ['ok', 'warn', 'err'][level], label: disk ? 'disk space' : ['healthy', 'warning', 'error'][level], help: disk ? DISK_HELP : null, reasons };
+    const size = liveOn(servers.find((s) => s.id === d.primary?.server_id), d.name)?.sizeLimit;
+    if (size) flag(1, sizeLimitShort(size), 'size');
+    const only = about.size === 1 ? { disk: { label: 'disk space', help: DISK_HELP }, size: { label: 'size limit', help: size && sizeLimitText(size, `${d.name} on ${d.primary.server_name}`) } }[[...about][0]] : null;
+    return { kind: ['ok', 'warn', 'err'][level], label: only?.label ?? ['healthy', 'warning', 'error'][level], help: only?.help ?? null, reasons };
 }
 
 // How a database is managed, in words, for the manage control's accessible name.
@@ -645,7 +655,7 @@ export function overviewView() {
         };
         // Data and log files together, as on its primary (or its own server, when not managed).
         const sizeOf = (serverId, name) => {
-            const live = servers.find((s) => s.id === serverId)?.health?.databases?.find((x) => x.name.toLowerCase() === name.toLowerCase());
+            const live = liveOn(servers.find((s) => s.id === serverId), name);
             return live && (live.dataBytes != null || live.logBytes != null) ? (live.dataBytes ?? 0) + (live.logBytes ?? 0) : null;
         };
         for (const d of dbs)
@@ -655,7 +665,7 @@ export function overviewView() {
                 server_name: d.server_name ?? d.primary?.server_name,
                 size: d.primary ? sizeOf(d.primary.server_id, d.name) : null,
             });
-        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d, backupHealth: unmanagedHealth(d), size: sizeOf(d.server_id, d.name) });
+        for (const d of discovered) groupFor(d.server_id, d.server_name).unmanaged.push({ managed: false, ...d, backupHealth: unmanagedHealth(d), live: liveOn(servers.find((s) => s.id === d.server_id), d.name), size: sizeOf(d.server_id, d.name) });
         // Point-in-time copies being restored: not online yet, so not among the databases found there.
         restoreOps.clear();
         for (const s of servers) {
@@ -675,7 +685,7 @@ export function overviewView() {
                     d.copy
                         ? null
                         : !d.managed
-                        ? ['row-unmanaged', d.backupHealth && `row-${d.backupHealth.kind}`].filter(Boolean).join(' ')
+                        ? ['row-unmanaged', (d.backupHealth || d.live?.sizeLimit) && `row-${d.backupHealth?.kind ?? 'warn'}`].filter(Boolean).join(' ')
                         : health.get(d.id).kind !== 'ok'
                           ? `row-${health.get(d.id).kind}`
                           : null,
@@ -690,10 +700,12 @@ export function overviewView() {
                                 // Marked "Does not need backup": a neutral chip, so the decision stays in sight.
                                 const x = d.backupHealth;
                                 const mark = backupsNotNeeded(d);
+                                const size = sizeLimitChip(d.live, d.server_name);
                                 return [
                                     mark ? tipBadge('never backed up', '', notNeededHelp(d, mark)) : null,
                                     mark && x ? ' ' : null,
                                     x ? [tipBadge(x.label, x.kind, unmanagedHelp(d, x)), x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null] : null,
+                                    size ? [(mark || x) && ' ', size, h('ul.health-reasons', h('li', sizeLimitShort(d.live.sizeLimit)))] : null,
                                 ];
                             }
                             const x = health.get(d.id);
@@ -784,8 +796,8 @@ export function overviewView() {
         const disk = low.length
             ? tipBadge('disk space', low.some((v) => v.level === 'err') ? 'err' : 'warn', [
                   `Little free space on ${s.name}: `,
-                  low.map((v) => `${v.mount} has ${spaceShort(v)}`).join('; '),
-                  `. When a volume is full, the databases on it cannot grow, and restores there fail. ${SPACE_RULE}`,
+                  low.map((v) => `${v.mount} has ${spaceShort(v)}${fullSoon(v)}`).join('; '),
+                  `. When a volume is full, the databases on it cannot grow, and restores there fail. ${VOLUME_RULE}`,
               ])
             : null;
         const cert = s?.enabled ? certificateChip(s) : null;
@@ -814,8 +826,9 @@ export function overviewView() {
         const need = flagged.length
             ? [' ', badge(`${flagged.length} ${flagged.length === 1 ? 'needs' : 'need'} backups`, flagged.some((d) => d.backupHealth.kind === 'err') ? 'err' : 'warn')]
             : null;
+        const full = list.some((d) => d.live?.sizeLimit) ? [' ', badge('size limit', 'warn')] : null;
         return {
-            summary: [`Not managed (${list.length})`, h('span.names', `: ${shown}`), need],
+            summary: [`Not managed (${list.length})`, h('span.names', `: ${shown}`), need, full],
             rows: list,
             open: openLists.has(g.key),
             onToggle: (open) => (open ? openLists.add(g.key) : openLists.delete(g.key)),

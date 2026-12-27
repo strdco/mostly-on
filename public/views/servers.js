@@ -1,8 +1,8 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
-import { stateText, stateBadge, chainBadge, patchBadge, databaseLink } from './overview.js';
+import { stateText, stateBadge, chainBadge, patchBadge, databaseLink, sizeLimitChip } from './overview.js';
 import { encryptionChip, encryptionCell } from './certificate.js';
-import { spaceLevel, spaceShort, dbSize, SPACE_RULE } from './space.js';
+import { spaceLevel, spaceShort, fullSoon, dbSize, SPACE_RULE, VOLUME_RULE } from './space.js';
 import { historyPanel } from './activity.js';
 import { webhookPanel } from './webhook.js';
 import { registerServerDialog, editServerDialog } from './server-forms.js';
@@ -275,9 +275,10 @@ const isSystem = (d) => d?.databaseId != null && [1, 3, 4].includes(d.databaseId
 const SPACE_WORDS = { ok: 'enough', warn: 'low', err: 'very low' };
 
 /** Free space as a badge: green, amber or red against the limits (public/views/space.js). */
-function spaceBadge(v) {
+function spaceBadge(v, rule = SPACE_RULE) {
     const level = spaceLevel(v);
-    return tipBadge(spaceShort(v), level ?? '', `Free space is ${SPACE_WORDS[level] ?? 'unknown'}. ${SPACE_RULE}`);
+    const text = `${spaceShort(v)}${fullSoon(v)}`;
+    return tipBadge(text, level ?? '', `${v.daysLeft == null ? `Free space is ${SPACE_WORDS[level] ?? 'unknown'}` : `This volume is${fullSoon(v).slice(1)} at the rate it has grown lately`}. ${rule}`);
 }
 
 /** Whether the shared backup folder has room, or why that is unknown: for its row in the Disk space table. */
@@ -318,7 +319,7 @@ function diskSpaceSection(s, hh, shareAccess) {
                 { label: 'Folder or volume', header: true, cell: (v) => h('span.mono', v.mount) },
                 { label: 'Used for', cell: (v) => (v.backups ? 'Backups: the shared backup folder, as this server sees it' : `Databases: ${names(v.databases)}`) },
                 { label: 'Size', num: true, cell: (v) => (v.total ? formatBytes(v.total) : '') },
-                { label: 'Free', cell: (v) => (v.backups ? shareBadge(s, hh, shareAccess) : spaceBadge(v)) },
+                { label: 'Free', cell: (v) => (v.backups ? shareBadge(s, hh, shareAccess) : spaceBadge(v, VOLUME_RULE)) },
             ],
         }),
         missing ? h('p.small.muted', missing) : null,
@@ -333,8 +334,8 @@ function accessBadge(d) {
         : tipBadge('restricted', 'warn', 'Only administrators and database owners can use this database (RESTRICTED_USER). To let everyone in again, run ALTER DATABASE … SET MULTI_USER.');
 }
 
-/** A managed copy that is missing, out of sync or no longer kept up to date. */
-const needsAttention = (x, hh) => !!x.role && ((hh?.ok && !x.live) || x.role.role === 'diverged' || (x.role.role === 'secondary' && ['broken', 'needs_reseed'].includes(x.role.chain_state)));
+/** A managed copy that is missing, out of sync or no longer kept up to date, or any database close to its size limit. */
+const needsAttention = (x, hh) => !!x.live?.sizeLimit || !!x.role && ((hh?.ok && !x.live) || x.role.role === 'diverged' || (x.role.role === 'secondary' && ['broken', 'needs_reseed'].includes(x.role.chain_state)));
 
 /**
  * Every user database on the server, managed or not, by name: the first 25, with a
@@ -342,7 +343,7 @@ const needsAttention = (x, hh) => !!x.role && ((hh?.ok && !x.live) || x.role.rol
  * (roles) link to their page and show their role; the rest say "unmanaged".
  * State and recovery model come from the server's last health check.
  */
-function serverDatabasesTable(roles, hh) {
+function serverDatabasesTable(roles, hh, serverName) {
     const key = (name) => name.toLowerCase(); // SQL Server names ignore case by default
     const live = new Map((hh?.ok ? hh.databases : []).map((d) => [key(d.name), d]));
     const rows = roles.map((r) => ({ name: r.database_name, role: r, live: live.get(key(r.database_name)) ?? null }));
@@ -388,7 +389,7 @@ function serverDatabasesTable(roles, hh) {
             { label: 'Shipping', cell: (x) => shippingCell(x.role) },
             { label: 'State', cell: (x) => [stateCell(x), ' ', accessBadge(x.live)] },
             { label: 'Recovery model', cell: (x) => x.live?.recoveryModel ?? '' },
-            { label: 'Data size', num: true, cell: (x) => dbSize(x.live?.dataBytes) },
+            { label: 'Data size', num: true, cell: (x) => [sizeLimitChip(x.live, serverName), ' ', dbSize(x.live?.dataBytes)] },
             { label: 'Log size', num: true, cell: (x) => dbSize(x.live?.logBytes) },
         ],
     });
@@ -633,7 +634,7 @@ export function serverDetailView(id) {
             h('h2', 'Disk space'),
             ...diskSpaceSection(s, hh, info.shareAccess),
             h('h2', 'Databases on this server'),
-            serverDatabasesTable(roles, hh),
+            serverDatabasesTable(roles, hh, s.name),
             hh && !hh.ok && roles.length ? h('p.muted', 'The server is unreachable, so only the databases Mostly-On manages are listed.') : null,
             h('h2', 'Automatic management'),
             autoManageSection(s, servers, dropAfter, () => load().catch(() => {})),

@@ -107,7 +107,20 @@ export function replica(databaseId, serverId) {
         .get(databaseId, serverId);
 }
 
-/** Every replica on a server, with the database name. */
+/** The secondaries of the managed databases whose primary is on a server: [{ database_name, server_name, engine_edition, product_version }]. */
+export function secondariesOfPrimariesOn(serverId) {
+    return getDb()
+        .prepare(
+            `SELECT d.name AS database_name, s.name AS server_name, s.engine_edition, s.product_version
+             FROM database_replicas AS p
+             JOIN databases AS d ON d.id=p.database_id
+             JOIN database_replicas AS r ON r.database_id=p.database_id AND r.role='secondary'
+             JOIN servers AS s ON s.id=r.server_id
+             WHERE p.server_id=? AND p.role='primary' AND d.status='managed'`,
+        )
+        .all(serverId);
+}
+
 /**
  * Every managed database's copy on one server. secondary_names: the servers
  * the database is log shipped to ("sql2, sql3"; null without secondaries), so

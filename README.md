@@ -289,7 +289,8 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   - an old primary is out of sync, or is accepting writes (split brain);
   - a failover or other operation failed;
   - a [test restore](#test-restores) failed, or CHECKDB found corruption in it;
-  - free space is low on the backup share, or in a server's data drive (see **Disk space** below);
+  - free space is low on the backup share, or in a server's data drive, or that drive will be full within 7 days (see **Disk space** below);
+  - a database is about to reach the size limit of SQL Server Express (see **Size limit** below);
   - a server's TLS certificate expires in less than 7 days, or has expired. The reminder for this one comes once a day. The **Servers** list shows the most pressing thing about each server's encryption, and the server's page all of it: whether the connection is encrypted, who issued the certificate, whether its name matches, and how long it is valid. SQL Server's own self-signed certificate shows in amber but raises no alert: it is valid for 30 years and renewed at every start.
 
   ![With log backups every 15 minutes, a secondary is normally up to 15 minutes old. With an alert threshold of 10 minutes, Mostly-On alerts once it is more than 25 minutes old](docs/images/alert-threshold.png)
@@ -300,6 +301,10 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   - The **no log backups** warning stays: switch such a database to SIMPLE recovery instead.
   - A read-only database marked this way is warned about again if it becomes writable, and managing a database removes its mark.
 - **Disk space.** Mostly-On watches the free space on the backup share (as the controller sees it; not with `SHARE_ACCESS=sql`, see [Reaching the share through SQL Server](#reaching-the-share-through-sql-server)) and on each server's data and log volumes (`sys.dm_os_volume_stats`). It turns amber below 10 GB or 10% free, whichever is larger, and red below 2 GB or 5%; on a small volume, at half and a quarter at most. Both raise an alert. On the Overview, a database with files on a low volume shows a **disk space** chip, and so does its server; the server's page lists every volume.
+  - A data or log volume is also amber when it will be full **within 7 days** at the rate it has grown lately, however much is free now. That needs 3 to 4 days of history first. It is not done for the backup share: that one grows until the retention period has passed, and then levels out.
+- **Size limit.** SQL Server Express allows 10 GB of data files per database (50 GB from SQL Server 2025). Log files don't count. Mostly-On alerts you when a database will reach that **within 14 days** at the rate it has grown lately (which needs a week of history), or is at 95% of it already, and shows a **size limit** chip on the Overview. This covers databases Mostly-On does not manage, and databases on other editions with a secondary on Express.
+  - It counts the size of the files, which is what SQL Server limits. There may still be free space inside them.
+  - Growth means growth in both halves of the period Mostly-On looks back on (28 days for databases, 14 for volumes), so restoring a large database once does not raise an alert.
 - **Crash safety.** Every multi-step job (failovers, adding or reinitializing a secondary) is recorded step by step. After a restart, an interrupted job is never continued on its own: **Problems now** on the Activity page shows exactly where it stopped, what to check, and offers **Resume** or **Mark resolved**.
 
   ![Problems now on the Activity page with an interrupted "Add secondary" of ActivityDemo: the FULL backup and the preparation of sql2 done, the restore of the FULL on sql2 interrupted at 10 percent, two steps pending, and the buttons Resume and Mark resolved](docs/images/activity-interrupted.png)

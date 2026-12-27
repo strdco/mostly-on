@@ -10,6 +10,7 @@ import { log } from '../log.js';
 import { MIN_MAJOR, isSupported, versionName } from '../sqlversion.js';
 import { shareAccess } from './context.js';
 import { seesShare } from '../share/sql.js';
+import * as growth from './growth.js';
 
 const state = new Map(); // serverId -> { ok, checkedAt, error, info, databases, warnings, setup, volumes, volumesAt, share }
 // Free space on the data and log volumes changes slowly, and the limits leave room, so a health
@@ -36,6 +37,7 @@ export function dbState(serverId, dbName) {
 
 export function forget(serverId) {
     state.delete(serverId);
+    growth.forget(serverId);
 }
 
 /** Tests only: pretend a health check returned `h`. */
@@ -71,7 +73,8 @@ export async function checkServer(serverId) {
         // setup script) cannot read it: unknown (null), and the server is still reachable.
         let volumes = prev?.volumes ?? null;
         let volumesAt = prev?.volumesAt ?? null;
-        if (!volumesAt || Date.now() - new Date(volumesAt).getTime() >= VOLUMES_MS) {
+        const fresh = !volumesAt || Date.now() - new Date(volumesAt).getTime() >= VOLUMES_MS;
+        if (fresh) {
             volumes = await inspect.volumes(serverId).catch((err) => {
                 log.debug('Could not read free disk space', { server: server.name, err });
                 return null;
@@ -88,6 +91,12 @@ export async function checkServer(serverId) {
         }
         result = { ok: true, checkedAt, error: null, info, databases: dbs, warnings, setup, volumes, volumesAt, share };
         serversRepo.recordHealth(serverId, { ok: true, ...info });
+        try {
+            growth.annotate(server, result, prev, { fresh });
+        } catch (err) {
+            // Only the forecasts are missing: the server is still reachable.
+            log.warn('Could not work out how fast the databases grow', { server: server.name, err });
+        }
     } catch (err) {
         result = { ok: false, checkedAt, error: sqlErrorText(err), info: prev?.info || null, databases: [], warnings: [], setup: prev?.setup ?? null, volumes: null, volumesAt: null, share: null };
         serversRepo.recordHealth(serverId, { ok: false, error: result.error });
