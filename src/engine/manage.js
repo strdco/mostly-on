@@ -3,6 +3,7 @@
 // a database was dropped on its server.
 import * as databases from '../store/repos/databases.js';
 import * as serversRepo from '../store/repos/servers.js';
+import * as backups from '../store/repos/backups.js';
 import * as forks from '../store/repos/forks.js';
 import * as events from '../store/repos/events.js';
 import * as settings from '../store/repos/settings.js';
@@ -75,7 +76,7 @@ export async function manageDatabase({ serverId, name, trigger = 'manage', autoS
         'info',
         'database',
         backupOnly
-            ? `Started backing up ${realName} on ${server.name}${how} (backups only: no secondaries, no restores)`
+            ? `Started backing up ${realName} on ${server.name}${how} (backups only: no secondaries)`
             : `Started managing ${realName} with primary ${server.name}${how}`,
         { databaseId: db.id, serverId, actor },
     );
@@ -125,11 +126,13 @@ export async function stopManagingDropped(db, primaryName) {
             databases.removeReplica(db.id, r.server_id);
             publish('replica.changed', { databaseId: db.id, serverId: r.server_id });
         }
+        const pinned = backups.pinned(db.id).length;
+        if (pinned) notes.push(`Its ${pinned === 1 ? 'pinned backup stays' : `${pinned} pinned backups stay`} on the backup share until you delete ${pinned === 1 ? 'the file' : 'the files'} yourself.`);
         databases.unmanage(db.id, { stoppedBy: 'dropped' });
         events.add(
             'warn',
             'database',
-            `Stopped managing ${dbLabel(db)}: it was dropped on ${primaryName}. ${notes.join(' ')} Its backups are kept for ${retentionWords(db)} (retention).`.replace(/\s+/g, ' '),
+            `Stopped managing ${dbLabel(db)}: it was dropped on ${primaryName}. ${notes.join(' ')} ${pinned ? 'Its other backups' : 'Its backups'} are kept for ${retentionWords(db)} (retention).`.replace(/\s+/g, ' '),
             { databaseId: db.id },
         );
         publish('database.changed', { databaseId: db.id });

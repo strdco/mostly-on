@@ -4,7 +4,7 @@ import { getDb, nowIso } from '../db.js';
 const COLS = `id, database_id, server_id, type, rel_path, first_lsn, last_lsn, checkpoint_lsn, database_backup_lsn,
     differential_base_lsn, differential_base_guid, family_guid, recovery_fork_guid, first_recovery_fork_guid,
     fork_point_lsn, backup_set_uuid, backup_start, backup_finish, size_bytes, has_checksum, is_tail, is_copy_only,
-    file_status, deleted_at, operation_id, created_at`;
+    file_status, deleted_at, operation_id, created_at, pinned_at, pinned_by, pin_name`;
 
 export function insert(f) {
     const info = getDb()
@@ -12,11 +12,11 @@ export function insert(f) {
             `INSERT INTO backup_files (database_id, server_id, type, rel_path, first_lsn, last_lsn, checkpoint_lsn,
                 database_backup_lsn, differential_base_lsn, differential_base_guid, family_guid, recovery_fork_guid,
                 first_recovery_fork_guid, fork_point_lsn, backup_set_uuid, backup_start, backup_finish, size_bytes,
-                has_checksum, is_tail, is_copy_only, file_status, operation_id, created_at)
+                has_checksum, is_tail, is_copy_only, file_status, operation_id, created_at, pinned_at, pinned_by, pin_name)
              VALUES (@database_id, @server_id, @type, @rel_path, @first_lsn, @last_lsn, @checkpoint_lsn,
                 @database_backup_lsn, @differential_base_lsn, @differential_base_guid, @family_guid, @recovery_fork_guid,
                 @first_recovery_fork_guid, @fork_point_lsn, @backup_set_uuid, @backup_start, @backup_finish, @size_bytes,
-                @has_checksum, @is_tail, @is_copy_only, 'present', @operation_id, @created_at)`,
+                @has_checksum, @is_tail, @is_copy_only, 'present', @operation_id, @created_at, @pinned_at, @pinned_by, @pin_name)`,
         )
         .run({
             is_tail: 0,
@@ -24,6 +24,9 @@ export function insert(f) {
             fork_point_lsn: null,
             differential_base_lsn: null,
             differential_base_guid: null,
+            pinned_at: null,
+            pinned_by: null,
+            pin_name: null,
             ...f,
             created_at: nowIso(),
         });
@@ -105,6 +108,26 @@ export function latestFull(databaseId, familyGuid) {
                AND is_copy_only=0 AND (? IS NULL OR family_guid=?) ORDER BY backup_finish DESC, id DESC LIMIT 1`,
         )
         .get(databaseId, familyGuid, familyGuid);
+}
+
+/** The pinned backups of a database, newest first (also one whose file is missing). */
+export function pinned(databaseId) {
+    return getDb()
+        .prepare(`SELECT ${COLS} FROM backup_files WHERE database_id=? AND pinned_at IS NOT NULL AND file_status<>'deleted' ORDER BY backup_finish DESC, id DESC`)
+        .all(databaseId);
+}
+
+/** Pins a backup (retention keeps it), or renames one that is pinned already. */
+export function pin(id, { name = null, by = null } = {}) {
+    getDb()
+        .prepare('UPDATE backup_files SET pin_name=?, pinned_by=CASE WHEN pinned_at IS NULL THEN ? ELSE pinned_by END, pinned_at=COALESCE(pinned_at, ?) WHERE id=?')
+        .run(name, by, nowIso(), id);
+    return get(id);
+}
+
+export function unpin(id) {
+    getDb().prepare('UPDATE backup_files SET pinned_at=NULL, pinned_by=NULL, pin_name=NULL WHERE id=?').run(id);
+    return get(id);
 }
 
 export function markStatus(id, status) {

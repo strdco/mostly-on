@@ -53,7 +53,7 @@ async function reconcileBackup(op) {
         return;
     }
     if (bs) {
-        const file = recordBackupFile({ db, server, bs, relPath, operationId: op.id });
+        const file = recordBackupFile({ db, server, bs, relPath, operationId: op.id, pin: op.params.pin });
         ops.save(op.id, { ctx: { ...op.ctx, fileId: file.id } });
         finish(op, 'succeeded');
         events.add('info', 'backup', `Backup operation #${op.id} of ${databases.label(db)} completed while the controller was down; recorded ${relPath}`, { databaseId: db.id, serverId: server.id, operationId: op.id });

@@ -109,16 +109,20 @@ export async function dbBackupState(serverId, dbName) {
     };
 }
 
+const startingUp = (s) => s?.state === 'RECOVERING' || (s?.state === 'ONLINE' && s.familyGuid === null);
+
 /**
  * Reads a database's state again while it is starting up (RECOVERING), every
  * pollMs for up to waitMs, and returns the last state read. SQL Server Express
  * opens a database with AUTO_CLOSE on first use, and it shows as RECOVERING
- * for a moment. Other states (RECOVERY_PENDING, SUSPECT ...) return at once.
+ * for a moment, or as ONLINE while its log chain, family and fork still read as
+ * NULL: taken at face value, that is a database without a log chain. Other
+ * states (RECOVERY_PENDING, SUSPECT ...) return at once.
  */
 export async function waitWhileStartingUp(read, { waitMs = 20_000, pollMs = 1_000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
     const until = now() + waitMs;
     let state = await read();
-    while (state?.state === 'RECOVERING' && now() < until) {
+    while (startingUp(state) && now() < until) {
         await sleep(pollMs);
         state = await read();
     }

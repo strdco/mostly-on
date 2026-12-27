@@ -828,6 +828,182 @@ function copyName(db, d) {
     return `${db.name}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`.slice(0, 100);
 }
 
+/**
+ * What putting the database back does to the people using it and to its secondaries, as list items.
+ *   what: 'rollback' or 'restore'; to: 'point in time' or 'backup'; extra: more items, after the first
+ */
+function putBackConsequences(db, { what, to, extra = [] }) {
+    const secondaries = (db.replicas || []).filter((r) => r.role === 'secondary');
+    const names = secondaries.filter((r) => !(r.restore_delay_minutes > 0)).map((r) => r.server_name);
+    const delayed = secondaries.filter((r) => r.restore_delay_minutes > 0).map((r) => r.server_name); // they get their own line
+    const one = delayed.length === 1;
+    return [
+        h('li', `Everyone using ${db.name} on ${db.primary?.server_name} is disconnected, and it accepts no changes until the ${what} is done.`),
+        ...extra,
+        names.length
+            ? h('li', `${names.join(' and ')} ${names.length === 1 ? `is restored to the same ${to} and then continues` : `are restored to the same ${to} and then continue`} as usual. A secondary that cannot be restored is marked for reinitializing.`)
+            : null,
+        delayed.length
+            ? h(
+                  'li',
+                  `${delayed.join(' and ')} ${one ? 'is' : 'are'} kept behind on purpose (restore delay), and the ${what} brings ${one ? 'it' : 'them'} to the same ${to} too: ` +
+                      `the older data ${one ? 'it shows' : 'they show'} now is replaced. To keep that view, restore a copy as it was then first.`,
+              )
+            : null,
+    ];
+}
+
+// --- pinned backups ----------------------------------------------------------------------
+
+const MAX_PIN_NAME = 100; // src/http/routes/databases.js has the same limit
+
+const pinNameField = (value = '') =>
+    field('Name (optional)', h('input', { type: 'text', name: 'name', maxlength: MAX_PIN_NAME, value, autocomplete: 'off' }), 'What it is, for example "Before release 4.2".');
+
+const setPin = (db, f, body) => put(`/api/databases/${db.id}/backups/${f.id}/pin`, body);
+
+/** "Full backup (pinned)…": a FULL backup that retention never deletes. */
+function pinnedBackupDialog(db) {
+    return formDialog({
+        title: `Take a pinned backup of ${db.label ?? db.name}`,
+        fields: [
+            h('p', db.system ? 'A full backup that is kept until you unpin it.' : `A full backup that is kept until you unpin it. You can put ${db.name} back to exactly this backup at any time.`),
+            pinNameField(),
+        ],
+        submitLabel: 'Back up',
+        enterSubmits: true,
+        onSubmit: (v) => post(`/api/databases/${db.id}/backups`, { type: 'FULL', pinned: true, name: v.name }),
+    });
+}
+
+function renamePinDialog(db, f) {
+    return formDialog({
+        title: 'Rename pinned backup',
+        fields: [h('p', 'Full backup from ', timeTag(f.backup_finish), '.'), pinNameField(f.pin_name ?? '')],
+        enterSubmits: true,
+        onSubmit: (v) => setPin(db, f, { pinned: true, name: v.name }),
+    });
+}
+
+/** Unpins; asks first when the next clean-up would delete the file. Resolves to false if cancelled. */
+async function unpin(db, f, settings) {
+    const r = db.retention.effective;
+    const days = Math.max(r.full, r.diff, r.log); // as retention does (engine/retention-rules.js safeRetention())
+    if (settings['retention.enabled'] && f.file_status === 'present' && Date.now() - new Date(f.backup_finish) > days * 86_400_000) {
+        const ok = await formDialog({
+            title: 'Unpin this backup?',
+            fields: [h('p', f.pin_name ? `“${f.pin_name}”, from ` : 'The full backup from ', timeTag(f.backup_finish), `, is older than the ${days} days full backups are kept. Once it is unpinned, the next clean-up may delete it.`)],
+            submitLabel: 'Unpin',
+            danger: true,
+            onSubmit: () => setPin(db, f, { pinned: false }),
+        });
+        return !!ok;
+    }
+    await setPin(db, f, { pinned: false });
+    return true;
+}
+
+/** Put the database back to one pinned backup: nothing to choose, only to confirm. */
+function restorePinnedDialog(db, f) {
+    const noLog = db.recovery_model && db.recovery_model !== 'FULL';
+    return formDialog({
+        title: f.pin_name ? `Restore ${db.name} to “${f.pin_name}”?` : `Restore ${db.name} to this backup?`,
+        fields: [
+            h('p', `${db.name} goes back to exactly how it was when this backup was taken, `, timeTag(f.backup_finish), '.'),
+            h(
+                'div.callout.err',
+                h('p', h('strong', `Every change made to ${db.name} since then disappears from the database.`)),
+                h(
+                    'ul',
+                    putBackConsequences(db, {
+                        what: 'restore',
+                        to: 'backup',
+                        extra: noLog ? [h('li', `${db.name} is in ${db.recovery_model} recovery, so changes made since its last full backup are not in any backup: they are lost for good.`)] : [],
+                    }),
+                    h('li', 'If you might want to come back to how it is now, cancel and take a pinned backup first (Backup menu).'),
+                ),
+            ),
+            field(`Type ${db.name} to confirm`, confirmNameInput('confirm')),
+        ],
+        submitLabel: 'Restore',
+        danger: true,
+        onSubmit: (v) => post(`/api/databases/${db.id}/backups/${f.id}/restore`, { confirm: v.confirm }),
+    });
+}
+
+/** "Restore…" of a pinned backup; when it cannot be used, its tooltip says why. System databases have none. */
+function restorePinnedButton(db, f) {
+    if (db.system) return null;
+    if (!f.problem) return dialogButton('Restore…', () => restorePinnedDialog(db, f), 'button.primary');
+    const button = h('button', { type: 'button', 'aria-disabled': 'true' }, 'Restore…');
+    const { tip, show } = tooltip(button, f.problem);
+    button.addEventListener('click', show);
+    return [button, tip];
+}
+
+/** The pinned backups, on the page itself so that restoring one takes no searching. Nothing without any. */
+function pinnedTable(db, settings, reload) {
+    if (!db.pinned_backups.length) return [];
+    const act = (fn) => async () => {
+        try {
+            if (await fn()) reload();
+        } catch (err) {
+            toast(err.message, 'err');
+        }
+    };
+    return [
+        h('h2', 'Pinned backups'),
+        h('p.muted', 'Full backups that are kept until you unpin them.', db.system ? '' : ` Restore puts ${db.name} back to exactly that backup.`),
+        dataTable({
+            caption: 'Pinned backups',
+            rows: db.pinned_backups,
+            columns: [
+                { label: 'Name', header: true, cell: (f) => f.pin_name ?? h('span.muted', 'no name') },
+                { label: 'Taken', cell: (f) => [timeTag(f.backup_finish), f.file_status === 'present' ? null : [' ', badge(...FILE_STATUS[f.file_status])]] },
+                { label: 'Size', num: true, cell: (f) => formatBytes(f.size_bytes) },
+                {
+                    label: 'Actions',
+                    cell: (f) =>
+                        h(
+                            'div.actions',
+                            restorePinnedButton(db, f),
+                            h('button', { type: 'button', onclick: act(() => renamePinDialog(db, f)) }, 'Rename'),
+                            h('button', { type: 'button', onclick: act(() => unpin(db, f, settings)) }, 'Unpin'),
+                        ),
+                },
+            ],
+        }),
+    ];
+}
+
+/** The Pinned column of the backup history: an on/off switch for a FULL backup that is still on disk. */
+function pinSwitch(db, f, settings, reload) {
+    if (f.type !== 'FULL' || (f.file_status !== 'present' && !f.pinned_at)) return '';
+    const sw = h('input.switch', { type: 'checkbox', switch: true, role: 'switch', id: `pin-${f.id}`, checked: !!f.pinned_at, 'aria-label': `Pin the full backup from ${formatTime(f.backup_finish)}` });
+    sw.addEventListener('change', async () => {
+        const on = sw.checked;
+        sw.disabled = true; // one change at a time
+        try {
+            if (on) {
+                await setPin(db, f, { pinned: true });
+                toast('Backup pinned: it is kept until you unpin it', 'ok');
+            } else if (!(await unpin(db, f, settings))) {
+                sw.checked = true;
+                return;
+            }
+            sw.disabled = false;
+            sw.focus({ preventScroll: true });
+            reload();
+        } catch (err) {
+            sw.checked = !on;
+            toast(err.message, 'err');
+        } finally {
+            sw.disabled = false;
+        }
+    });
+    return sw;
+}
+
 async function pointInTimeDialog(db) {
     const range = await get(`/api/databases/${db.id}/restore-range`);
     if (!range.from) {
@@ -925,8 +1101,6 @@ async function pointInTimeDialog(db) {
         field('Restore to', serverSelect, ''),
         field('Name of the restored database', nameInput, 'Letters, digits, _ and -.'),
     );
-    const delayed = (db.replicas || []).filter((r) => r.role === 'secondary' && r.restore_delay_minutes > 0).map((r) => r.server_name);
-    const secondaries = range.secondaries.map((s) => s.name).filter((n) => !delayed.includes(n)); // delayed ones get their own line
     const rollbackGroup = h(
         'fieldset.plain',
         { hidden: true, disabled: true },
@@ -935,18 +1109,11 @@ async function pointInTimeDialog(db) {
             h('p', h('strong', `Every change made to ${db.name} after `), lost, h('strong', ' disappears from the database.')),
             h(
                 'ul',
-                h('li', `Everyone using ${db.name} on ${primaryName} is disconnected, and it accepts no changes until the rollback is done.`),
-                h('li', 'If you might need some of those changes, restore a copy as it is now first, before rolling back.'),
-                secondaries.length
-                    ? h('li', `${secondaries.join(' and ')} ${secondaries.length === 1 ? 'is restored to the same point in time and then continues' : 'are restored to the same point in time and then continue'} as usual. A secondary that cannot be restored is marked for reinitializing.`)
-                    : null,
-                delayed.length
-                    ? h(
-                          'li',
-                          `${delayed.join(' and ')} ${delayed.length === 1 ? 'is' : 'are'} kept behind on purpose (restore delay), and the rollback brings ${delayed.length === 1 ? 'it' : 'them'} to the same point in time too: ` +
-                              `the older data ${delayed.length === 1 ? 'it shows' : 'they show'} now is replaced. To keep that view, restore a copy as it was then first.`,
-                      )
-                    : null,
+                putBackConsequences(db, {
+                    what: 'rollback',
+                    to: 'point in time',
+                    extra: [h('li', 'If you might need some of those changes, restore a copy as it is now first, before rolling back.')],
+                }),
             ),
         ),
         field(`Type ${db.name} to confirm`, confirmNameInput('confirm')),
@@ -1170,6 +1337,7 @@ export function databaseView(id) {
     let root;
     let timer;
     let moreOpen = false; // "Show more…" stays as the user left it across live re-renders
+    let historyType = ''; // so does the backup history's filter: '' (all types) or 'FULL'
     // Made once: it keeps its "Show" choice and the pages it loaded across re-renders, and follows live updates itself.
     const history = historyPanel({ view: { databaseId: id }, pageSize: 20 });
 
@@ -1214,7 +1382,11 @@ export function databaseView(id) {
             const hint = why ? (db.backup_only && db.name === 'master' ? 'master: full backups only' : 'only in FULL recovery') : noFull ? 'needs a full backup first' : null;
             return { label, hint, disabled: !!why || noFull, onSelect: () => backupNow(type) };
         };
-        return menuButton('Backup', [{ label: 'Full backup', onSelect: () => backupNow('FULL') }, item('Differential backup', 'DIFF'), item('Log backup', 'LOG')]);
+        const pinned = async () => {
+            const r = await pinnedBackupDialog(db);
+            if (r) toast(`Pinned FULL backup started (operation #${r.operation.id})`, 'ok');
+        };
+        return menuButton('Backup', [{ label: 'Full backup', onSelect: () => backupNow('FULL') }, { label: 'Full backup (pinned)…', onSelect: pinned }, item('Differential backup', 'DIFF'), item('Log backup', 'LOG')]);
     }
 
     /** Backups-only: the one server it lives on, instead of the Replicas table. */
@@ -1257,7 +1429,7 @@ export function databaseView(id) {
     async function load() {
         const [db, files, restoreRows, settings, servers, testRuns] = await Promise.all([
             get(`/api/databases/${id}`),
-            get(`/api/databases/${id}/backups?limit=100`),
+            get(`/api/databases/${id}/backups?limit=100${historyType ? `&type=${historyType}` : ''}`),
             get(`/api/databases/${id}/restores?limit=50`),
             get('/api/settings'),
             get('/api/servers'),
@@ -1269,12 +1441,13 @@ export function databaseView(id) {
         const diverged = db.replicas.filter((r) => r.role === 'diverged');
         const unacked = db.foreignBackups.filter((f) => !f.acknowledged_at);
         const stuckOps = db.stuck_operations;
+        const focused = root.contains(document.activeElement) ? document.activeElement.id : null;
         // Native append() would render null as the text "null"; h() skips it.
         clear(root).append(
             ...[
             h('h1', db.label ?? db.name, db.backup_only ? [' ', backupOnlyTag(db)] : null),
             descriptionLine(db, load),
-            // Backups only: never shipped or restored, so no Restore… and no Add secondary.
+            // Backups only: never shipped, and restored only from a pinned backup, so no Restore… and no Add secondary.
             h(
                 'div.actions',
                 backupMenu(db),
@@ -1404,6 +1577,7 @@ export function databaseView(id) {
                     { label: 'Actions', cell: (r) => replicaActions(db, r, load) },
                 ],
             }),
+            ...pinnedTable(db, settings, load),
             h('h2', 'Schedules'),
             h('p.muted', 'Backup schedules follow the ', h('a', { href: '#/settings/backups' }, 'default schedules in Settings'), ', unless you edit them here. Test restores are off unless you turn them on.'),
             dataTable({
@@ -1503,8 +1677,24 @@ export function databaseView(id) {
                     h('span.small.muted', db.backup_only ? ' Backup and test restore history, activity' : ' Backup, restore and test restore history, activity'),
                 ),
                 h('h2', 'Backup history'),
+                h(
+                    'div.table-filter',
+                    h('label', { for: 'backup-history-type' }, 'Show'),
+                    h(
+                        'select',
+                        {
+                            id: 'backup-history-type',
+                            onchange: (e) => {
+                                historyType = e.target.value;
+                                load().catch((err) => toast(err.message, 'err'));
+                            },
+                        },
+                        h('option', { value: '', selected: !historyType }, 'All backups'),
+                        h('option', { value: 'FULL', selected: historyType === 'FULL' }, 'Full backups only'),
+                    ),
+                ),
                 dataTable({
-                    caption: '100 most recent backup files',
+                    caption: historyType ? '100 most recent full backups' : '100 most recent backup files',
                     rows: files,
                     limit: 10,
                     empty: 'No backups yet.',
@@ -1514,6 +1704,7 @@ export function databaseView(id) {
                         { label: 'File', cell: (f) => h('span.mono', f.rel_path.split('/').pop()) },
                         { label: 'Size', num: true, cell: (f) => formatBytes(f.size_bytes) },
                         { label: 'Status', cell: (f) => badge(...(FILE_STATUS[f.file_status] || [f.file_status, ''])) },
+                        { label: 'Pinned', cell: (f) => pinSwitch(db, f, settings, load) },
                     ],
                 }),
                 db.backup_only ? null : h('h2', 'Restore history'),
@@ -1570,6 +1761,8 @@ export function databaseView(id) {
             ),
             ].filter((x) => x !== null),
         );
+        // The page is drawn anew: keyboard users stay on the switch or filter they just used.
+        if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
     }
 
     return {

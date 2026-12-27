@@ -225,6 +225,7 @@ function protectChains(present, secondaries, lineage, protect) {
  *    newest restorable chain);
  *  - every LOG a secondary has not restored yet (last_lsn > its position);
  *  - DIVERGED safety backups;
+ *  - pinned backups, until a person unpins them;
  *  - anything in `extraProtected` (files in use by running operations).
  * If a secondary that is shipping (or broken) has no known position, or no
  * FULL exists, nothing is deleted at all. Secondaries that need a reseed do
@@ -232,7 +233,7 @@ function protectChains(present, secondaries, lineage, protect) {
  * it has one (its base files are protected through `extraProtected`).
  * dropped: the database was dropped on its server (engine/auto-manage.js), so
  * there is no newest chain to keep and no secondary: every file goes once it
- * is past its retention (in-use files and DIVERGED safety backups stay).
+ * is past its retention (in-use files, pinned and DIVERGED safety backups stay).
  *
  * @param {{files:object[], secondaries:{server_id:number, role:string, chain_state?:string, position_lsn:string|null}[],
  *          retentionDays:{FULL:number, DIFF:number, LOG:number}, now:Date, extraProtected?:Set<number>}} p
@@ -250,6 +251,7 @@ export function retentionPlan({ files, secondaries, retentionDays, now, extraPro
     }
 
     for (const f of present) {
+        if (f.pinned_at) protect(f, 'pinned');
         if (f.type === 'DIVERGED') protect(f, 'safety backup of a diverged replica');
         if (extraProtected.has(f.id)) protect(f, 'in use by a running operation');
     }

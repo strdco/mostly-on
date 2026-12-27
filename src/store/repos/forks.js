@@ -1,7 +1,7 @@
 // Recovery forks of each managed database. A new fork starts every time the
 // controller recovers a copy (RESTORE ... WITH RECOVERY during a failover).
 // The active lineage is the path from the root fork to the newest fork.
-import { getDb, nowIso } from '../db.js';
+import { getDb, nowIso, tx } from '../db.js';
 
 export function list(databaseId) {
     return getDb()
@@ -37,6 +37,27 @@ export function addChild(databaseId, { forkGuid, parentForkGuid, forkPointLsn, o
         .prepare('INSERT INTO forks (database_id, fork_guid, parent_fork_guid, fork_point_lsn, created_by_operation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
         .run(databaseId, forkGuid, parentForkGuid, forkPointLsn, operationId, nowIso());
     return true;
+}
+
+/**
+ * Records the fork a database is on after Mostly-On recovered it, and what it
+ * branched off: parentForkGuid, the fork of the last backup restored. That is
+ * not always the newest fork: a database restored to the same backup twice
+ * branches off that backup's fork both times. Without it, the newest one.
+ * A parent that is not on record (the database was managed again since that
+ * backup) becomes a root of its own. Returns false if already recorded.
+ */
+export function recordRecovered(databaseId, { forkGuid, forkPointLsn, parentForkGuid = null, operationId = null }) {
+    return tx(() => {
+        if (get(databaseId, forkGuid)) return false;
+        const parent = parentForkGuid ?? tip(databaseId);
+        if (parent && !get(databaseId, parent)) {
+            getDb()
+                .prepare('INSERT INTO forks (database_id, fork_guid, parent_fork_guid, fork_point_lsn, created_by_operation_id, created_at) VALUES (?, ?, NULL, NULL, ?, ?)')
+                .run(databaseId, parent, operationId, nowIso());
+        }
+        return addChild(databaseId, { forkGuid, parentForkGuid: parent, forkPointLsn, operationId });
+    });
 }
 
 /**

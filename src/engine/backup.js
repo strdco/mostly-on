@@ -12,6 +12,7 @@ import { pathOpts } from './context.js';
 import { tryAcquire, BusyError, exclusiveWaiting } from './locks.js';
 import { createOperation, runOperation } from './operations.js';
 import { publish } from '../bus.js';
+import { nowIso } from '../store/db.js';
 import { log } from '../log.js';
 import { isBackupOnly, backupTypeProblem } from './backup-rules.js';
 
@@ -64,10 +65,12 @@ export function effectiveType(requested, state, db) {
 /**
  * Validates and starts a backup. Resolves once the operation has been
  * created; `done` settles when the backup has finished (or failed).
+ * pin: { name } pins the backup once it is recorded (FULL only): retention keeps it.
  * @returns {Promise<{operation:object, type:string, done:Promise<{operation:object, file:object|null}>}>}
  */
-export async function startBackup(databaseId, requestedType, { trigger = 'manual', parentId = null, priority = false, actor = null } = {}) {
+export async function startBackup(databaseId, requestedType, { trigger = 'manual', parentId = null, priority = false, actor = null, pin = null } = {}) {
     if (!BACKUP_TYPES.includes(requestedType)) throw fail(400, `Unknown backup type ${requestedType}`);
+    if (pin && requestedType !== 'FULL') throw fail(400, 'Only FULL backups can be pinned');
     const db = databases.get(databaseId);
     if (!db || db.status !== 'managed') throw fail(404, 'Database is not managed');
     const primary = databases.primaryOf(db.id);
@@ -109,7 +112,8 @@ export async function startBackup(databaseId, requestedType, { trigger = 'manual
             databaseId: db.id,
             serverId: server.id,
             parentId,
-            params: { type, requestedType, trigger, reason },
+            // In the operation, so a restart during the backup does not lose the pin.
+            params: { type, requestedType, trigger, reason, ...(pin ? { pin: { name: pin.name ?? null, by: actor } } : {}) },
             ctx: { relPath },
             stepDefs,
             createdBy: actor,
@@ -200,7 +204,7 @@ function backupSteps({ db, server, type, relPath, sqlPath, trigger = 'manual', p
             run: async (ctx) => {
                 const bs = await inspect.backupsetByPath(server.id, db.name, sqlPath);
                 if (!bs) throw new Error(`Backup of ${db.name} to ${sqlPath} is not in msdb on ${server.name}`);
-                const file = recordBackupFile({ db, server, bs, relPath, operationId: ctx.op.id });
+                const file = recordBackupFile({ db, server, bs, relPath, operationId: ctx.op.id, pin: ctx.op.params.pin });
                 ctx.save({ fileId: file.id });
                 return `#${file.id} ${relPath} (${file.size_bytes ?? '?'} bytes)`;
             },
@@ -251,8 +255,9 @@ function checkVisible({ db, server, relPath, operationId }) {
 /**
  * Inserts a backup set into the catalog (size as msdb recorded it) and checks
  * in the background that the file is visible where it will be needed.
+ * pin: { name, by } of the backup operation, if it was asked to pin its backup.
  */
-export function recordBackupFile({ db, server, bs, relPath, operationId = null, isTail = false, type = null }) {
+export function recordBackupFile({ db, server, bs, relPath, operationId = null, isTail = false, type = null, pin = null }) {
     const size = bs.size_bytes;
     checkVisible({ db, server, relPath, operationId });
     return backups.insert({
@@ -278,5 +283,6 @@ export function recordBackupFile({ db, server, bs, relPath, operationId = null, 
         is_copy_only: bs.is_copy_only,
         is_tail: isTail ? 1 : 0,
         operation_id: operationId,
+        ...(pin ? { pinned_at: nowIso(), pinned_by: pin.by ?? null, pin_name: pin.name ?? null } : {}),
     });
 }

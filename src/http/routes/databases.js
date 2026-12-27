@@ -23,6 +23,7 @@ import { syncFromHealth, unmanagedBackups } from '../../engine/discovery.js';
 import { manageDatabase } from '../../engine/manage.js';
 import { pendingDropAt } from '../../engine/auto-manage.js';
 import { moveStatus } from '../../engine/ops/move.js';
+import { pinnedProblem, startPinnedRestore } from '../../engine/ops/pitr.js';
 import { publish } from '../../bus.js';
 import { dbFolder } from '../../paths.js';
 import { isBackupOnly, isSystemName, skippedTypes, dbLabel, SYSTEM_DATABASE_IDS, ONLY_FULL_MASTER } from '../../engine/backup-rules.js';
@@ -42,6 +43,16 @@ function testRestoreSummary(db) {
 }
 
 const MAX_DESCRIPTION = 200; // public/views/database.js has the same limit
+const MAX_PIN_NAME = 100; // so does this one
+
+/** The name of a pinned backup, from a request: one line, or null for none. */
+function pinName(v) {
+    if (v == null) return null;
+    if (typeof v !== 'string') throw new HttpError(400, 'name must be text');
+    const name = v.replace(/\s+/g, ' ').trim() || null;
+    if (name?.length > MAX_PIN_NAME) throw new HttpError(400, `name must be at most ${MAX_PIN_NAME} characters`);
+    return name;
+}
 
 function mustGet(id) {
     const db = databases.get(id);
@@ -135,6 +146,8 @@ export function databaseRoutes(router) {
         return {
             ...summary(db),
             move: moveStatus(db.id), // while it is being moved to another server
+            // problem: why it cannot be restored from here, or null.
+            pinned_backups: backups.pinned(db.id).map((f) => ({ ...f, problem: pinnedProblem(db, f) })),
             foreignBackups: foreign.list(db.id),
             operations: ops.list({ databaseId: db.id, limit: 20 }).map((op) => withNames(op)),
             // Operations that wait for a person (Resume or Mark resolved), however many newer ones there are.
@@ -188,9 +201,42 @@ export function databaseRoutes(router) {
         const db = mustGet(idParam(ctx.params.id));
         const type = ctx.body?.type;
         if (!BACKUP_TYPES.includes(type)) throw new HttpError(400, 'type must be FULL, DIFF or LOG');
-        const started = await startBackup(db.id, type, { trigger: 'manual', actor: actorOf(ctx) });
+        // { pinned: true, name }: pin it too (FULL only).
+        const pin = ctx.body?.pinned === true ? { name: pinName(ctx.body.name) } : null;
+        const started = await startBackup(db.id, type, { trigger: 'manual', actor: actorOf(ctx), pin });
         ctx.status = 202;
         return { operation: started.operation, type: started.type };
+    });
+
+    // Pin a FULL backup ({ pinned: true, name }; again: rename it), or unpin it ({ pinned: false }).
+    router.put('/api/databases/:id/backups/:fileId/pin', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        const file = backups.get(idParam(ctx.params.fileId, 'fileId'));
+        if (!file || file.database_id !== db.id) throw new HttpError(404, 'Backup not found');
+        if (typeof ctx.body?.pinned !== 'boolean') throw new HttpError(400, 'pinned must be true or false');
+        const note = (message) => events.add('info', 'backup', message, { databaseId: db.id, data: { file: file.rel_path }, actor: actorOf(ctx) });
+        let saved;
+        if (ctx.body.pinned) {
+            const name = pinName(ctx.body.name);
+            if (file.type !== 'FULL') throw new HttpError(409, 'Only FULL backups can be pinned');
+            if (!file.pinned_at && file.file_status !== 'present') throw new HttpError(409, 'That backup file is no longer on the backup share');
+            saved = backups.pin(file.id, { name, by: actorOf(ctx) });
+            const called = name ? ` as “${name}”` : '';
+            if (!file.pinned_at) note(`Pinned the FULL backup of ${dbLabel(db)} from ${file.backup_finish}${called}: retention keeps it`);
+            else if (name !== file.pin_name) note(name ? `Renamed the pinned backup of ${dbLabel(db)} from ${file.backup_finish} to “${name}”` : `Removed the name of the pinned backup of ${dbLabel(db)} from ${file.backup_finish}`);
+        } else {
+            saved = backups.unpin(file.id);
+            if (file.pinned_at) note(`Unpinned the FULL backup of ${dbLabel(db)} from ${file.backup_finish}${file.pin_name ? ` (“${file.pin_name}”)` : ''}: retention applies to it again`);
+        }
+        publish('database.changed', { databaseId: db.id });
+        return saved;
+    });
+
+    // Put the database back to exactly this pinned backup.
+    router.post('/api/databases/:id/backups/:fileId/restore', async (ctx) => {
+        const started = await startPinnedRestore(idParam(ctx.params.id), idParam(ctx.params.fileId, 'fileId'), { confirm: ctx.body?.confirm, actor: actorOf(ctx) });
+        ctx.status = 202;
+        return { operation: started.operation };
     });
 
     router.put('/api/databases/:id/schedules/:type', async (ctx) => {
