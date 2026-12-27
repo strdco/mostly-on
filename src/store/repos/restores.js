@@ -31,6 +31,25 @@ export function get(id) {
     return getDb().prepare(`SELECT ${COLS} ${FROM} WHERE r.id=?`).get(id);
 }
 
+/**
+ * How long restoring one small log backup takes on a server (seconds; the average of the last
+ * ones), from any server if it has restored too few, or null if there are none to go by.
+ */
+export function secondsPerLog(serverId) {
+    const recent = getDb().prepare(`
+        SELECT COUNT(*) AS n, AVG(s) AS seconds FROM (
+            SELECT (julianday(r.finished_at) - julianday(r.started_at)) * 86400 AS s
+            FROM restores AS r JOIN backup_files AS b ON b.id=r.backup_file_id
+            WHERE r.id > (SELECT COALESCE(MAX(id), 0) - 20000 FROM restores)
+              AND r.outcome='success' AND b.type='LOG' AND b.size_bytes < 1048576 AND (? IS NULL OR r.server_id=?)
+            ORDER BY r.id DESC LIMIT 200)`);
+    for (const id of [serverId, null]) {
+        const { n, seconds } = recent.get(id, id);
+        if (n >= 10) return seconds;
+    }
+    return null;
+}
+
 export function list({ databaseId, serverId, limit = 100 } = {}) {
     const where = ['r.database_id=?'];
     const args = [databaseId];

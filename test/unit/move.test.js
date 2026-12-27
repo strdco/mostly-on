@@ -33,11 +33,11 @@ afterEach(() => closeDb());
 function waitingMove(params = {}, status = 'running') {
     databases.addSecondary({ databaseId: db.id, serverId: s2.id, restoreMode: 'norecovery' });
     databases.updateReplica(db.id, s2.id, { chain_state: 'ok' });
-    const names = ['copy', 'wait', 'last_log', 'switch', 'old_copy'];
+    const names = ['copy', 'catch_up', 'wait', 'last_log', 'switch', 'old_copy'];
     const op = ops.create({
         type: MOVE, databaseId: db.id, serverId: s2.id, status,
         params: { fromServerId: s1.id, fromServerName: 'sql1', toServerId: s2.id, toServerName: 'sql2', source: 'new_full', switchWhen: 'ask', switchAt: null, oldCopy: 'drop', ...params },
-        steps: names.map((name, i) => ({ name, label: name, status: i === 0 ? 'done' : i === 1 ? 'running' : 'pending' })),
+        steps: names.map((name, i) => ({ name, label: name, status: i < 2 ? 'done' : i === 2 ? 'running' : 'pending' })),
     });
     return ops.save(op.id, { current_step: 'wait' });
 }
@@ -85,8 +85,8 @@ test('a waiting move survives a restart, and can be cancelled; the secondary it 
     await tick();
     const done = ops.get(op.id);
     assert.equal(done.status, 'resolved');
-    assert.match(done.steps[1].detail, /sql2 stays a secondary/);
-    assert.deepEqual(done.steps.slice(2).map((s) => s.status), ['skipped', 'skipped', 'skipped'], 'nothing was switched or dropped');
+    assert.match(done.steps[2].detail, /sql2 stays a secondary/);
+    assert.deepEqual(done.steps.slice(3).map((s) => s.status), ['skipped', 'skipped', 'skipped'], 'nothing was switched or dropped');
     assert.equal(databases.primaryOf(db.id).server_name, 'sql1');
     assert.equal(databases.replica(db.id, s2.id).role, 'secondary');
     assert.equal(moveStatus(db.id), null);

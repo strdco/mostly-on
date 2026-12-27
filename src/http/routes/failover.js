@@ -90,7 +90,7 @@ export function failoverRoutes(router) {
         const b = ctx.body || {};
         const started = await startSeed(idParam(ctx.params.id), {
             serverId: idParam(ctx.params.serverId, 'serverId'),
-            source: b.source || 'new_full',
+            source: b.source || 'auto',
             restoreMode: b.restore_mode || 'norecovery',
             confirm: typeof b.confirm === 'string' ? b.confirm : null,
             reseed: true,

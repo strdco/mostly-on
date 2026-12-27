@@ -913,16 +913,26 @@ test('10. a database moves to another server and back; a move can be cancelled',
     const managed = await api.post('/api/databases', { server_id: ids.sql1, name: NAME });
     const id = managed.database.id;
     const detail = () => api.get(`/api/databases/${id}`);
-    const move = async (to, body) => (await api.post(`/api/databases/${id}/move`, { server_id: ids[to], source: 'new_full', ...body })).operation.id;
+    const move = async (to, body) => (await api.post(`/api/databases/${id}/move`, { server_id: ids[to], ...body })).operation.id;
+    /** What the copy of a move started from (the first step of its seed). */
+    const startedFrom = async (opId) => (await api.get(`/api/operations/${(await api.get(`/api/operations/${opId}`)).ctx.children.copy}`)).steps.find((s) => s.name === 'base').detail;
+    const fulls = async () => (await api.get(`/api/databases/${id}/backups`)).filter((f) => f.type === 'FULL').length;
     const ready = () => waitFor('the copy to be ready', async () => (await detail()).move?.waiting, { timeout: 300_000 });
     const roles = async () => Object.fromEntries((await detail()).replicas.map((r) => [r.server_name, r.role]));
     try {
         await succeeded(api.waitOp(managed.operation.id));
         await waitFor('the health check to see it', () => api.get(`/api/databases/${id}/move-preflight?server_id=${ids.sql2}`));
 
+        // A few log backups on top of the FULL: they are used as they are, and restored before the copy counts as ready.
+        for (let i = 0; i < 5; i++) await succeeded(api.waitOp((await api.post(`/api/databases/${id}/backups`, { type: 'LOG' })).operation.id));
+        assert.equal((await api.get(`/api/databases/${id}/copy-source?server_id=${ids.sql2}`)).source, 'latest');
+
         // To sql2, when a person says so. It is in use on sql1 meanwhile, also while Mostly-On restarts.
         const first = await move('sql2', { switch_when: 'ask', old_copy: 'drop' });
         await ready();
+        assert.match(await startedFrom(first), /^No new backup needed: FULL .* then [5-9] log backups/);
+        assert.equal(await fulls(), 1);
+        assert.equal((await detail()).replicas.find((r) => r.server_name === 'sql2').lag.files, 0, 'caught up');
         assert.deepEqual([await onServer('sql1'), await onServer('sql2')], ['ONLINE', 'RESTORING']);
         await assert.rejects(move('sql2', { switch_when: 'ready' }), (err) => err.status === 409 && /already being moved to sql2/.test(err.message));
         await assert.rejects(api.post(`/api/databases/${id}/replicas/${ids.sql2}/remove`, { confirm: NAME }), (err) => err.status === 409 && /Cancel the move/.test(err.message));
@@ -937,21 +947,28 @@ test('10. a database moves to another server and back; a move can be cancelled',
         assert.equal(await onServer('sql1'), null, 'the old copy is gone');
         assert.deepEqual(await roles(), { sql2: 'primary' });
         assert.equal((await detail()).move, null);
-        assert.equal(op.steps.find((s) => s.name === 'last_log').detail, 'Taken');
+        assert.equal(op.steps.find((s) => s.name === 'last_log').detail, 'Taken, and restored on sql2');
 
-        // Back to sql1 as soon as the copy is ready, and sql2 goes on as a secondary.
+        // Back to sql1 with a new DIFF, as soon as the copy is ready, and sql2 goes on as a secondary.
         await waitFor('the health check to see it on sql2', () => api.get(`/api/databases/${id}/move-preflight?server_id=${ids.sql1}`));
         await insert('sql2', 'on sql2');
-        await succeeded(api.waitOp(await move('sql1', { switch_when: 'ready', old_copy: 'keep' })));
+        const fullsBefore = await fulls(); // the failover may have taken one on sql2
+        const back = await move('sql1', { switch_when: 'ready', old_copy: 'keep', source: 'new_diff' });
+        await succeeded(api.waitOp(back));
+        assert.match(await startedFrom(back), /^DIFF #\d+ .*, on FULL #/);
+        assert.equal(await fulls(), fullsBefore);
         assert.deepEqual(await notes('sql1'), ['before the move', 'while it waited', 'on sql2']);
         assert.deepEqual(await roles(), { sql1: 'primary', sql2: 'secondary' });
         assert.equal(await onServer('sql2'), 'RESTORING');
 
-        // Cancelled: the copy the move made is dropped, and nothing else changes.
+        // Another tool takes a log backup, so the ones Mostly-On has cannot be used: a new FULL, by itself.
+        // Then cancelled: the copy the move made is dropped, and nothing else changes.
         await api.post(`/api/databases/${id}/replicas/${ids.sql2}/remove`, { confirm: NAME, action: 'drop' });
         await waitFor('the copy on sql2 to be gone', async () => (await onServer('sql2')) === null);
+        await q('sql1', `BACKUP LOG ${NAME} TO DISK=N'NUL';`);
         const third = await waitFor('the move to start', () => move('sql2', { switch_when: 'at', switch_at: new Date(Date.now() + 3_600_000).toISOString() }));
         await ready();
+        assert.match(await startedFrom(third), /^A new FULL, because the backups already taken cannot be used/);
         assert.ok((await detail()).move.switch_at);
         await api.post(`/api/databases/${id}/move/cancel`);
         const cancelled = await api.waitOp(third);

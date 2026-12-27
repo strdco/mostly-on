@@ -3,16 +3,17 @@
 // with log shipping, as one operation:
 //
 //   copy      add the target as a secondary (a seed, ops/seed.js); the database stays in use
+//   catch_up  until the log backups taken so far are restored there too
 //   wait      until the person says so, or a set time; log shipping keeps the copy up to date
-//   last_log  a log backup, so little is left to copy while users are disconnected
+//   last_log  a log backup, restored on the target, so little is left to copy while users are disconnected
 //   switch    a planned failover (ops/failover.js): nothing is lost
 //   old_copy  drop the copy on the old server, or keep it as a secondary
 //
 // The copy and the switch are operations of their own, children of this one:
 // resuming a move resumes the child that stopped. No lock is held while it waits.
 //
-// Waiting is no work under way, so unlike any other step it survives a restart
-// of Mostly-On (rearm()). A move never switches much later than the time it was
+// Waiting is no work under way (log shipping restores the log backups), so unlike
+// any other step, catch_up and wait survive a restart of Mostly-On (rearm()). A move never switches much later than the time it was
 // given (LATE_MS), when nobody expects it any more: it stops, and a person resumes it.
 import * as databases from '../../store/repos/databases.js';
 import * as serversRepo from '../../store/repos/servers.js';
@@ -32,6 +33,8 @@ import { spaceLevel, dbSize } from '../../../public/views/space.js';
 import { formatBytes } from '../../../public/dom.js';
 import { publish } from '../../bus.js';
 import { log } from '../../log.js';
+import { lagOf, loopStatus, nudge } from '../restore-loop.js';
+import { restoringNow } from '../restore.js';
 
 export const MOVE = 'move_database';
 /** When to switch: as soon as the copy is there, at a set time, or when a person says so. */
@@ -40,6 +43,9 @@ export const OLD_COPY = ['drop', 'keep'];
 const MAX_WAIT_DAYS = 14;
 const LATE_MS = 10 * 60_000;
 const LOCK_WAIT_MS = 10 * 60_000;
+const CATCH_UP_POLL_MS = 2000;
+const CATCH_UP_STUCK_MS = 30 * 60_000; // nothing restored for this long
+const LAST_LOG_WAIT_MS = 10 * 60_000;
 
 /** Operation id -> function that ends its waiting: ({ action: 'switch' | 'cancel', actor }). */
 const waiting = new Map();
@@ -174,6 +180,33 @@ async function runChild(ctx, key, start, resume) {
     return op;
 }
 
+/** The number of log backups a server has not restored yet (null if unknown). */
+const logsLeft = (db, server) => lagOf(db.id, databases.replicas(db.id)).get(server.id)?.files ?? null;
+
+/** Waits until log shipping has restored every log backup on a server. Throws when it stops, or gets nowhere. */
+async function catchUp(ctx, db, server, { maxMs = Infinity } = {}) {
+    const started = Date.now();
+    let movedAt = started;
+    let position = null;
+    nudge(db.id, server.id, { force: true });
+    for (;;) {
+        const rep = databases.replica(db.id, server.id);
+        if (rep?.role !== 'secondary') throw new Error(`${server.name} is no longer a secondary of ${db.name}`);
+        if (rep.chain_state !== 'ok') throw new Error(`Log shipping to ${server.name} stopped: ${rep.chain_reason ?? rep.chain_state}`);
+        const left = logsLeft(db, server);
+        if (left === 0) return;
+        if (rep.position_lsn !== position || restoringNow(db.id, server.id)) movedAt = Date.now();
+        position = rep.position_lsn;
+        if (Date.now() - movedAt > CATCH_UP_STUCK_MS) {
+            const why = loopStatus(db.id, server.id)?.lastError;
+            throw new Error(`${server.name} has restored nothing for ${CATCH_UP_STUCK_MS / 60_000} minutes, with ${left ?? 'an unknown number of'} log backups to go${why ? `: ${why}` : ''}`);
+        }
+        if (Date.now() - started > maxMs) throw new Error(`${server.name} still has ${left} log backups to restore`);
+        ctx.progress(`${left} log backup${left === 1 ? '' : 's'} left to restore`);
+        await new Promise((r) => setTimeout(r, CATCH_UP_POLL_MS));
+    }
+}
+
 /** Takes the copy of db off a server that is a secondary, and drops it there. */
 async function dropCopy(db, server) {
     const release = await acquire(db.id, `restore:${server.id}`, { timeoutMs: LOCK_WAIT_MS });
@@ -200,8 +233,8 @@ function moveSteps({ db, from, to, params }) {
             name: 'copy',
             label: `Copy ${db.name} to ${to.name}`,
             guidance: `Nothing has changed for users: ${db.name} is still on ${from.name}. Fix the problem named in the error and resume. To give up instead, mark this operation resolved, and remove ${to.name} in the Replicas table if it is there.`,
-            check: () => {
-                if (switched()) return switched();
+            check: (ctx) => {
+                if (cancelled(ctx) || switched()) return cancelled(ctx) || switched();
                 const rep = databases.replica(db.id, to.id);
                 return rep?.role === 'secondary' && rep.chain_state === 'ok' ? `${to.name} already has an up-to-date copy` : false;
             },
@@ -209,6 +242,16 @@ function moveSteps({ db, from, to, params }) {
                 ctx.save({ madeCopy: true });
                 await runChild(ctx, 'copy', () => startSeed(db.id, { serverId: to.id, source: params.source, parentId: ctx.op.id }), resumeSeed);
                 return `${to.name} has a full copy, and receives the log backups`;
+            },
+        },
+        {
+            name: 'catch_up',
+            label: `Restore the log backups taken since on ${to.name}`,
+            guidance: `Nothing has changed for users: ${db.name} is still on ${from.name}. The Replicas table says why ${to.name} does not get further. Resume when that is fixed, or mark this operation resolved to leave ${db.name} where it is.`,
+            check: (ctx) => cancelled(ctx) || switched() || (logsLeft(db, to) === 0 && `${to.name} has every log backup`),
+            run: async (ctx) => {
+                await catchUp(ctx, db, to);
+                return `${to.name} has every log backup`;
             },
         },
         {
@@ -225,16 +268,22 @@ function moveSteps({ db, from, to, params }) {
         },
         {
             name: 'last_log',
-            label: `Take a log backup on ${from.name}, to keep the interruption short`,
+            label: `Take a log backup on ${from.name} and restore it on ${to.name}, to keep the interruption short`,
             check: (ctx) => cancelled(ctx) || switched(),
             run: async (ctx) => {
                 // Best effort: without it, the tail-log backup is only larger.
                 try {
                     const started = await startBackup(db.id, 'LOG', { trigger: 'move', parentId: ctx.op.id });
                     const { operation } = await started.done;
-                    return operation.status === 'succeeded' ? 'Taken' : `It failed (${operation.error}); going on without it`;
+                    if (operation.status !== 'succeeded') return `It failed (${operation.error}); going on without it`;
                 } catch (err) {
                     return `Not taken (${err.message}); going on without it`;
+                }
+                try {
+                    await catchUp(ctx, db, to, { maxMs: LAST_LOG_WAIT_MS });
+                    return `Taken, and restored on ${to.name}`;
+                } catch (err) {
+                    return `Taken. ${err.message}; the switch restores what is left`;
                 }
             },
         },
@@ -292,7 +341,7 @@ async function waitStep(ctx, { db, from, to, params }) {
 
 // --- starting, resuming, and the answer to the wait -------------------------------------
 
-export async function startMove(databaseId, { serverId, source = 'new_full', switchWhen = 'ready', switchAt = null, oldCopy = 'drop', actor = null }) {
+export async function startMove(databaseId, { serverId, source = 'auto', switchWhen = 'ready', switchAt = null, oldCopy = 'drop', actor = null }) {
     if (!SOURCES.includes(source)) throw fail(400, `source must be one of ${SOURCES.join(', ')}`);
     if (!SWITCH_WHEN.includes(switchWhen)) throw fail(400, `switch_when must be one of ${SWITCH_WHEN.join(', ')}`);
     if (!OLD_COPY.includes(oldCopy)) throw fail(400, `old_copy must be one of ${OLD_COPY.join(', ')}`);
@@ -355,7 +404,7 @@ export function answerMove(databaseId, action, { actor = null } = {}) {
 }
 
 /** True for a move that was only waiting when Mostly-On stopped: nothing was cut off (engine/reconcile.js). */
-export const wasWaiting = (op) => op.type === MOVE && op.current_step === 'wait' && !op.ctx.cancelled;
+export const wasWaiting = (op) => op.type === MOVE && ['catch_up', 'wait'].includes(op.current_step) && !op.ctx.cancelled;
 
 /** At startup: moves that were waiting go on waiting. */
 export function rearm() {

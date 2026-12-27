@@ -206,6 +206,65 @@ function radio(name, value, label, checked = false) {
     return h('div.check', input, h('label', { for: input.id }, label));
 }
 
+const plural = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
+
+/** What "Automatic" does, in one line (plan: GET copy-source). */
+function sourceText(plan) {
+    const full = plan.full && `the FULL backup from ${formatTime(plan.full.backup_finish).slice(0, 16)} (${formatBytes(plan.full.size_bytes)})`;
+    const logs = `${plural(plan.logs, 'log backup')}${plan.logs ? ` (${formatBytes(plan.log_bytes)})` : ''}`;
+    if (plan.source === 'latest') {
+        const parts = [full, plan.diff && `a DIFF (${formatBytes(plan.diff.size_bytes)})`, plan.logs && logs].filter(Boolean);
+        return `Uses ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}. No new backup needed.`;
+    }
+    if (plan.source === 'new_diff') return `Takes a new DIFF backup and uses ${full}. That is quicker than restoring ${logs}.`;
+    if (plan.reason === 'large_diff') return 'Takes a new FULL backup, because much of the database has changed since the last one.';
+    if (plan.reason === 'no_full') return 'Takes a new FULL backup first: there is none to start from yet.';
+    return `Takes a new FULL backup, because the ones already taken cannot be used. ${plan.problem}`;
+}
+
+/**
+ * Which backup a new copy starts from: a line that says so, and the choice behind "More…".
+ * update(serverId) asks what Automatic would do for that server.
+ */
+function sourceChoice(db) {
+    const TEXT = {
+        new_full: 'Takes a new FULL backup first.',
+        new_diff: 'Takes a new DIFF backup first, and uses the most recent FULL.',
+        latest: 'Uses the most recent FULL (and DIFF) backup, and every log backup since. No new backup is taken.',
+    };
+    const line = h('p.small', { role: 'status' });
+    const choices = h(
+        'fieldset.choices',
+        h('legend', 'Start from'),
+        radio('source', 'auto', 'Automatic: whatever is quickest', true),
+        radio('source', 'latest', 'The most recent FULL (and DIFF) backup already taken'),
+        radio('source', 'new_diff', 'A new DIFF backup, on top of the most recent FULL'),
+        radio('source', 'new_full', 'A new FULL backup'),
+    );
+    let auto = '';
+    const show = () => (line.textContent = TEXT[choices.querySelector('input:checked').value] ?? auto);
+    choices.addEventListener('change', show);
+    const node = h(
+        'div.source-choice',
+        line,
+        h('details.fold', h('summary', h('span.more-label', 'More…'), h('span.small.muted', ' which backup to start from')), h('div.stack', choices)),
+    );
+    let asked = 0;
+    const update = async (serverId) => {
+        const mine = ++asked;
+        auto = '';
+        show();
+        try {
+            const plan = await get(`/api/databases/${db.id}/copy-source?server_id=${serverId}`);
+            if (mine === asked) auto = sourceText(plan);
+        } catch {
+            /* the line stays empty: it is chosen when the copy starts */
+        }
+        if (mine === asked) show();
+    };
+    return { node, update };
+}
+
 function confirmNameInput(name) {
     return h('input', { type: 'text', name, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false' });
 }
@@ -285,7 +344,7 @@ async function seedDialog(db) {
         field('Overwrite the existing database', overwriteBox),
         field(`Type ${db.name} to confirm`, confirm),
     );
-
+    const source = sourceChoice(db);
 
     // "Add secondary" stays unusable until the check says the server can take a secondary;
     // it keeps focus and points at the status text, which says why.
@@ -304,6 +363,7 @@ async function seedDialog(db) {
         status.textContent = 'Checking the server…';
         setBlocked(true);
         overwrite.hidden = true;
+        source.update(target.value);
         try {
             const pf = await get(`/api/databases/${db.id}/seed-preflight?server_id=${target.value}`);
             if (mine !== check) return;
@@ -346,12 +406,7 @@ async function seedDialog(db) {
         fields: [
             field('Target server', target),
             status,
-            h(
-                'fieldset.choices',
-                h('legend', 'Start from'),
-                radio('source', 'new_full', 'A new FULL backup, taken now (recommended)', true),
-                radio('source', 'latest', 'The most recent FULL (and DIFF) backup already taken'),
-            ),
+            source.node,
             ...rm.fields,
             overwrite,
         ],
@@ -459,19 +514,7 @@ async function moveDialog(db) {
         radio('old_copy', 'drop', `Drop it, once ${db.name} is online on the new server`, true),
         radio('old_copy', 'keep', 'Keep it as a secondary, so you can fail back'),
     );
-    const source = h(
-        'details.fold',
-        h('summary', h('span.more-label', 'More…'), h('span.small.muted', ' which backup to copy from')),
-        h(
-            'div.stack',
-            h(
-                'fieldset.choices',
-                h('legend', 'Copy from'),
-                radio('source', 'new_full', 'A new FULL backup, taken now', true),
-                radio('source', 'latest', 'The most recent FULL (and DIFF) backup already taken'),
-            ),
-        ),
-    );
+    const source = sourceChoice(db);
 
     let submit = null;
     let blocked = true;
@@ -485,13 +528,14 @@ async function moveDialog(db) {
         const mine = ++check;
         setBlocked(true);
         clear(status).append(h('p.muted', 'Checking the server…'));
+        source.update(target.value);
         try {
             const pf = await get(`/api/databases/${db.id}/move-preflight?server_id=${target.value}`);
             if (mine !== check) return;
             const keep = old.querySelector('input[value=keep]');
             keep.disabled = !pf.canKeep;
             if (!pf.canKeep && keep.checked) old.querySelector('input[value=drop]').checked = true;
-            source.hidden = pf.hasCopy;
+            source.node.hidden = pf.hasCopy;
             clear(status).append(
                 h(
                     'p',
@@ -517,7 +561,7 @@ async function moveDialog(db) {
             status,
             when,
             old,
-            source,
+            source.node,
             h('div.callout.note', h('strong', 'Not moved with it. '), MOVE_LEAVES),
         ],
         submitLabel: 'Move',
@@ -718,6 +762,8 @@ async function failoverDialog(db, r) {
 
 function reseedDialog(db, r) {
     const rm = restoreModeFields({ mode: r.restore_mode || 'norecovery' });
+    const source = sourceChoice(db);
+    source.update(r.server_id);
     return formDialog({
         title: `Reinitialize ${db.name} on ${r.server_name}`,
         fields: [
@@ -728,12 +774,7 @@ function reseedDialog(db, r) {
                 'Recommended. After a failover, the old copy may hold the only record of transactions the new primary never received. ' +
                     'The backup goes to the DIVERGED folder of the backup share and is never deleted automatically. Skipped if the copy cannot be backed up (for example while it is receiving logs).',
             ),
-            h(
-                'fieldset.choices',
-                h('legend', 'Start from'),
-                radio('source', 'new_full', 'A new FULL backup, taken now (recommended)', true),
-                radio('source', 'latest', 'The most recent FULL (and DIFF) backup already taken'),
-            ),
+            source.node,
             ...rm.fields,
             field(`Type ${db.name} to confirm`, confirmNameInput('confirm')),
         ],

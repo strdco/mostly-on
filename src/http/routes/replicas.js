@@ -11,6 +11,7 @@ import { nudge } from '../../engine/restore-loop.js';
 import { fileOnDisk } from '../../engine/restore.js';
 import { undoFilePath, isPaused, MAX_RESTORE_DELAY_MINUTES, MAX_PAUSE_HOURS } from '../../engine/restore-plan.js';
 import { moveStatus } from '../../engine/ops/move.js';
+import { planSource, publicPlan } from '../../engine/seed-source.js';
 import { restoreDelayChangeBlocker, delayText } from '../../engine/ops/shared.js';
 import { nowIso } from '../../store/db.js';
 import { holders, tryAcquire } from '../../engine/locks.js';
@@ -52,6 +53,12 @@ export function replicaRoutes(router) {
             dataPath: pf.dataPath,
             logPath: pf.logPath,
         };
+    });
+
+    // Which backup a copy on this server would start from (source "auto"), as far as the catalog tells.
+    router.get('/api/databases/:id/copy-source', async (ctx) => {
+        const db = mustGetDb(idParam(ctx.params.id));
+        return publicPlan(planSource(db, idParam(ctx.query.server_id, 'server_id')));
     });
 
     router.post('/api/databases/:id/secondaries', async (ctx) => {

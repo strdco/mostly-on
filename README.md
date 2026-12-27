@@ -384,9 +384,9 @@ For server maintenance, you can fail over all log-shipped databases by clicking 
 
 To take a database to another server for good, press **Move…** on the database's page and choose the server. Mostly-On does what you would otherwise do by hand (add a secondary, fail over, remove the old primary) as one job:
 
-1. Copies the database to the new server from a backup. The database stays in use, and log backups keep the copy up to date.
+1. Copies the database to the new server [from a backup](#which-backup-a-copy-starts-from), and restores the log backups taken since. The database stays in use, and new log backups keep the copy up to date.
 2. Waits for the switch, if you asked for that.
-3. Takes a log backup, so that little is left to copy.
+3. Takes a log backup and restores it on the new server, so that little is left to copy.
 4. Switches over: a failover [with a tail-log backup](#with-a-tail-log-backup-no-data-lost), so nothing is lost. Users are disconnected during this step only.
 5. Once the database is online on the new server, drops the old copy, or keeps it as a secondary.
 
@@ -398,6 +398,16 @@ The dialog checks the new server first: that it runs the same or a newer SQL Ser
 - **What doesn't:** logins, SQL Server Agent jobs, linked servers, and your applications' connection strings. Create the logins on the new server before the switch, and point the applications there after it.
 - **Moving to a newer version is an upgrade.** The database can't go back to the older version afterwards, so the old copy can't be kept as a secondary.
 - **FULL recovery only.** Databases that are managed as backups only (like those in SIMPLE recovery) can't be moved this way, because the last changes are copied with log backups.
+
+### Which backup a copy starts from
+
+When you move a database, add a secondary or reinitialize one, the dialog says which backup the copy starts from. **Automatic** picks the quickest way:
+
+- **The backups already taken** (the newest FULL, its newest DIFF, and the log backups since), if restoring the DIFF and the log backups takes no longer than the last FULL took to back up, or less than half a minute. This puts no extra load on the primary.
+- **A new DIFF backup** on top of the newest FULL, if there are too many or too large log backups to restore. The DIFF replaces them all.
+- **A new FULL backup**, if there is no FULL yet, a backup file is missing, another tool took a log backup that Mostly-On doesn't have, or the newest DIFF is already more than half the size of the FULL.
+
+The estimate counts the number of log backups as well as their size, because each file takes a moment to restore however small it is. Mostly-On uses the times it has measured on that server. To choose yourself, open **More…** in the dialog.
 
 ## Restoring to a point in time
 
@@ -602,7 +612,7 @@ The integration suite uses those three files too. It starts its own isolated com
 10. Switch the log-shipped database to BULK_LOGGED recovery: an alert says that it gets no log backups. Back in FULL recovery, shipping catches up and the alert resolves.
 11. Back up master on both servers and a SIMPLE database (backups only): each server gets its own folder, LOG backups are skipped until the database is in FULL recovery, and secondaries and restores are refused.
 12. Turn on automatic management for sql1, shipping to sql2, and check that sql2 is paired back. A new database on each server is managed and shipped to the other. Drop one: no alert while it is gone, then it is no longer managed, its copy on the secondary is dropped and its backup files are still there. Created again, it is managed again. The compose test file shortens the waits (`MOSTLY_ON_TEST_AUTO_SECONDS`).
-13. Move a database to the other server: it stays in use while the move waits, also across a controller restart; after the switch every row is there and the old copy is gone. Move it back and keep the old copy as a secondary. Cancel a third move: only its copy is dropped.
+13. Move a database to the other server, starting from the backups already taken: the copy has every log backup before it counts as ready, and the database stays in use while the move waits, also across a controller restart; after the switch every row is there and the old copy is gone. Move it back from a new DIFF, and keep the old copy as a secondary. Take a log backup outside Mostly-On, and check that a third move takes a new FULL by itself; cancel it: only its copy is dropped.
 
 The complete test takes several minutes. Set `IT_KEEP=1` to leave the stack running afterwards for a look around, and `IT_REUSE=1` to rerun against it.
 

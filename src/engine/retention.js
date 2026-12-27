@@ -15,6 +15,7 @@ import * as growth from './growth.js';
 import * as P from '../sql/privileged.js';
 import { sqlErrorText } from '../sql/pool.js';
 import { retentionPlan } from './chain.js';
+import * as L from '../lsn.js';
 import { tryAcquire, exclusiveWaiting } from './locks.js';
 import { publish } from '../bus.js';
 import { checkRetention, effectiveRetention, globalRetention, safeRetention } from './retention-rules.js';
@@ -25,12 +26,15 @@ let lastHistoryPurge = 0;
 // Results of test restores older than this go, except each database's newest one.
 const TEST_RESTORE_HISTORY_DAYS = 400;
 
-/** Files referenced by unfinished operations (e.g. a seed restoring a FULL). */
-function filesInUse() {
+/** Files referenced by unfinished operations (e.g. a seed restoring a FULL). Exported for tests. */
+export function filesInUse() {
     const ids = new Set();
     for (const op of ops.unfinished()) {
         for (const k of ['fileId', 'fullFileId', 'diffFileId', 'tailFileId', 'safetyFileId', 'freshLogFileId']) if (op.ctx[k]) ids.add(op.ctx[k]);
         for (const id of op.ctx.planFileIds ?? []) ids.add(id);
+        // A copy being made needs every log backup after its base, also when a newer FULL has arrived since.
+        const base = ['seed', 'reseed'].includes(op.type) ? backups.get(op.ctx.diffFileId ?? op.ctx.fullFileId) : null;
+        if (base?.last_lsn) for (const f of backups.present(op.database_id)) if (f.type === 'LOG' && f.last_lsn && L.gt(f.last_lsn, base.last_lsn)) ids.add(f.id);
     }
     return ids;
 }
