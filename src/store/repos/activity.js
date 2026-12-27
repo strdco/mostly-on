@@ -165,8 +165,9 @@ function looseEvents(show, view, cursor, limit) {
 }
 
 // The ctx of an operation is its runner's working state (plans, file ids): not for the timeline.
+// Except that a person cancelled it (ops/move.js).
 function withoutCtx({ ctx, ...op }) {
-    return op;
+    return ctx.cancelled ? { ...op, cancelled: true } : op;
 }
 
 /** Newest first: by time, then operations before events, then by id. */

@@ -113,7 +113,7 @@ export async function seedPreflight(databaseId, targetServerId, { reseed = false
  */
 export async function startSeed(
     databaseId,
-    { serverId, source = 'new_full', restoreMode = 'norecovery', overwrite = false, confirm = null, reseed = false, safetyBackup = false, actor = null },
+    { serverId, source = 'new_full', restoreMode = 'norecovery', overwrite = false, confirm = null, reseed = false, safetyBackup = false, parentId = null, actor = null },
 ) {
     if (!SOURCES.includes(source)) throw fail(400, `source must be one of ${SOURCES.join(', ')}`);
     if (!RESTORE_MODES.includes(restoreMode)) throw fail(400, `restore_mode must be one of ${RESTORE_MODES.join(', ')}`);
@@ -152,7 +152,7 @@ export async function startSeed(
         };
         databases.addSecondary({ databaseId: db.id, serverId: target.id, restoreMode });
         const stepDefs = seedSteps({ db, target, params });
-        const operation = createOperation({ type: reseed ? 'reseed' : 'seed', databaseId: db.id, serverId: target.id, params, stepDefs, createdBy: actor });
+        const operation = createOperation({ type: reseed ? 'reseed' : 'seed', databaseId: db.id, serverId: target.id, parentId, params, stepDefs, createdBy: actor });
         events.add(
             reseed ? 'warn' : 'info',
             'seed',

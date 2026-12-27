@@ -9,6 +9,7 @@ import { sqlErrorText } from '../../sql/pool.js';
 import { failoverPreview, startFailover } from '../../engine/ops/failover.js';
 import { switchoverPlan, switchoverTargets, startSwitchoverAll } from '../../engine/ops/switchover-all.js';
 import { startSeed } from '../../engine/ops/seed.js';
+import { movePreflight, startMove, answerMove } from '../../engine/ops/move.js';
 import { restoreRange, startPointInTime } from '../../engine/ops/pitr.js';
 import { holders } from '../../engine/locks.js';
 import { publish } from '../../bus.js';
@@ -35,6 +36,36 @@ export function failoverRoutes(router) {
         ctx.status = 202;
         return { operation: started.operation };
     });
+
+    // What moving it to a server involves, or (as an error) why it cannot move there.
+    router.get('/api/databases/:id/move-preflight', async (ctx) => {
+        const { db, from, to, ...rest } = await movePreflight(idParam(ctx.params.id), idParam(ctx.query.server_id, 'server_id'));
+        return { from: { id: from.id, name: from.name }, to: { id: to.id, name: to.name }, ...rest };
+    });
+
+    // { server_id, source, switch_when: 'ready' | 'at' | 'ask', switch_at, old_copy: 'drop' | 'keep' }
+    router.post('/api/databases/:id/move', async (ctx) => {
+        const b = ctx.body || {};
+        const started = await startMove(idParam(ctx.params.id), {
+            serverId: idParam(b.server_id, 'server_id'),
+            source: b.source,
+            switchWhen: b.switch_when,
+            switchAt: b.switch_at,
+            oldCopy: b.old_copy,
+            actor: actorOf(ctx),
+        });
+        ctx.status = 202;
+        return { operation: started.operation };
+    });
+
+    // A move that waits after its copy: switch over now, or cancel it.
+    for (const action of ['switch', 'cancel']) {
+        router.post(`/api/databases/:id/move/${action}`, async (ctx) => {
+            const op = answerMove(idParam(ctx.params.id), action, { actor: actorOf(ctx) });
+            ctx.status = 202;
+            return { operation: { id: op.id } };
+        });
+    }
 
     // The points in time the database can be restored to, and the servers a copy can go to.
     router.get('/api/databases/:id/restore-range', async (ctx) => restoreRange(idParam(ctx.params.id)));

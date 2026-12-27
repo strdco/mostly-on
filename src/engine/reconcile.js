@@ -18,6 +18,7 @@ import { pathOpts } from './context.js';
 import { recordBackupFile, folderServer } from './backup.js';
 import { nowIso } from '../store/db.js';
 import { sqlErrorText } from '../sql/pool.js';
+import { wasWaiting } from './ops/move.js';
 
 function finish(op, status, message) {
     const steps = op.steps.map((s) => {
@@ -70,6 +71,7 @@ export async function reconcileOnStartup() {
 
     for (const op of ops.unfinished()) {
         try {
+            if (wasWaiting(op)) continue; // a move between its copy and its switch: goes on waiting (ops/move.js rearm)
             if (op.type === 'backup') {
                 await reconcileBackup(op);
             } else if (op.type === 'job') {

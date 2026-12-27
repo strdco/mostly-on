@@ -10,6 +10,7 @@ import { seedPreflight, startSeed, RESTORE_MODES } from '../../engine/ops/seed.j
 import { nudge } from '../../engine/restore-loop.js';
 import { fileOnDisk } from '../../engine/restore.js';
 import { undoFilePath, isPaused, MAX_RESTORE_DELAY_MINUTES, MAX_PAUSE_HOURS } from '../../engine/restore-plan.js';
+import { moveStatus } from '../../engine/ops/move.js';
 import { restoreDelayChangeBlocker, delayText } from '../../engine/ops/shared.js';
 import { nowIso } from '../../store/db.js';
 import { holders, tryAcquire } from '../../engine/locks.js';
@@ -193,6 +194,8 @@ export function replicaRoutes(router) {
         const action = ctx.body?.action ?? 'leave';
         if (!REMOVE_ACTIONS.includes(action)) throw new HttpError(400, `action must be one of ${REMOVE_ACTIONS.join(', ')}`);
         if (action !== 'leave' && rep.role !== 'secondary') throw new HttpError(409, `${rep.server_name} holds an out-of-sync copy, which Mostly-On only leaves as it is. Remove it with "Leave it as it is".`);
+        const move = moveStatus(db.id);
+        if (move?.status === 'running' && move.to === rep.server_name) throw new HttpError(409, `${db.name} is being moved to ${rep.server_name}. Cancel the move instead.`);
         const busy = holders(db.id).filter((k) => k === 'exclusive' || k === `restore:${rep.server_id}`);
         if (busy.length) throw new HttpError(409, `${rep.server_name} is busy (${busy.join(', ')}); try again when it has finished`);
         const release = tryAcquire(db.id, `restore:${rep.server_id}`);

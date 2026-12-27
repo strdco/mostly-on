@@ -66,7 +66,7 @@ import { publish } from '../bus.js';
 import { log } from '../log.js';
 import { createMemo, decide, formatBatch, formatDuration } from './alert-state.js';
 
-const OP_TITLES = { seed: 'Adding a secondary', reseed: 'Reinitialize', planned_failover: 'Failover', forced_failover: 'Forced failover', switchover_all: 'Fail over all databases' };
+const OP_TITLES = { seed: 'Adding a secondary', reseed: 'Reinitialize', planned_failover: 'Failover', forced_failover: 'Forced failover', switchover_all: 'Fail over all databases', move_database: 'Moving' };
 const RESOLVED_KEEP_DAYS = 90;
 // Something that is days away: a reminder a day.
 const DAILY_REMINDER_MS = 86_400_000;

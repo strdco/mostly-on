@@ -8,6 +8,7 @@ import { resumeSeed } from './seed.js';
 import { resumeFailover } from './failover.js';
 import { resumeSwitchoverAll } from './switchover-all.js';
 import { resumePointInTime } from './pitr.js';
+import { resumeMove, MOVE } from './move.js';
 
 const RESUMERS = {
     seed: resumeSeed,
@@ -15,6 +16,7 @@ const RESUMERS = {
     planned_failover: resumeFailover,
     forced_failover: resumeFailover,
     switchover_all: resumeSwitchoverAll,
+    [MOVE]: resumeMove,
     pitr_copy: resumePointInTime,
     pitr_rollback: resumePointInTime,
 };
@@ -54,6 +56,8 @@ export function resolveOperation(id, note = '', { actor = null } = {}) {
     if (!op) throw fail(404, 'Operation not found');
     if (!canResolve(op)) throw fail(409, `Operation #${id} (${op.type}, ${op.status}) cannot be marked resolved`);
     const saved = opsRepo.save(id, { status: 'resolved', finished_at: nowIso() });
+    // The copy or failover that stopped a move is settled with it.
+    if (op.type === MOVE) for (const c of opsRepo.childrenOf([id]).filter(canResolve)) opsRepo.save(c.id, { status: 'resolved', finished_at: nowIso() });
     events.add('warn', op.type, `Operation #${id} (${op.type}) marked as resolved manually${note ? `: ${note}` : ''}`, {
         databaseId: op.database_id,
         serverId: op.server_id,

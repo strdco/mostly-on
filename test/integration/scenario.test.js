@@ -18,6 +18,7 @@
 //   7. a backup file replaced after it was taken is never restored
 //   8. system databases and SIMPLE databases are backed up on their own server only
 //   9. paired servers manage new databases by themselves, ship them to each other, and stop managing dropped ones
+//   10. a move to another server: waits across a restart, loses nothing, drops or keeps the old copy, can be cancelled
 //
 // Run: npm run test:integration   (Docker required; takes several minutes)
 import { test, before, after } from 'node:test';
@@ -897,6 +898,73 @@ test('9. paired servers manage new databases by themselves, and stop managing dr
         }
         for (const s of ['sql1', 'sql2']) {
             for (const name of [A, B]) await q(s, `IF DB_ID(N'${name}') IS NOT NULL DROP DATABASE ${name};`).catch(() => {});
+        }
+    }
+});
+
+test('10. a database moves to another server and back; a move can be cancelled', async () => {
+    const NAME = 'ItMove';
+    const onServer = async (server) => (await q(server, 'SELECT state_desc AS s FROM sys.databases WHERE name=@name;', { name: NAME }))[0]?.s ?? null;
+    const insert = (server, note) => q(server, `INSERT INTO ${NAME}.dbo.notes (note) VALUES (@note);`, { note });
+    const notes = async (server) => (await q(server, `SELECT note FROM ${NAME}.dbo.notes ORDER BY id;`)).map((r) => r.note);
+    await q('sql1', `CREATE DATABASE ${NAME}; ALTER DATABASE ${NAME} SET RECOVERY FULL;`);
+    await q('sql1', `CREATE TABLE ${NAME}.dbo.notes (id int IDENTITY(1, 1) NOT NULL, note nvarchar(100) NOT NULL, CONSTRAINT PK_notes PRIMARY KEY CLUSTERED (id));`);
+    await insert('sql1', 'before the move');
+    const managed = await api.post('/api/databases', { server_id: ids.sql1, name: NAME });
+    const id = managed.database.id;
+    const detail = () => api.get(`/api/databases/${id}`);
+    const move = async (to, body) => (await api.post(`/api/databases/${id}/move`, { server_id: ids[to], source: 'new_full', ...body })).operation.id;
+    const ready = () => waitFor('the copy to be ready', async () => (await detail()).move?.waiting, { timeout: 300_000 });
+    const roles = async () => Object.fromEntries((await detail()).replicas.map((r) => [r.server_name, r.role]));
+    try {
+        await succeeded(api.waitOp(managed.operation.id));
+        await waitFor('the health check to see it', () => api.get(`/api/databases/${id}/move-preflight?server_id=${ids.sql2}`));
+
+        // To sql2, when a person says so. It is in use on sql1 meanwhile, also while Mostly-On restarts.
+        const first = await move('sql2', { switch_when: 'ask', old_copy: 'drop' });
+        await ready();
+        assert.deepEqual([await onServer('sql1'), await onServer('sql2')], ['ONLINE', 'RESTORING']);
+        await assert.rejects(move('sql2', { switch_when: 'ready' }), (err) => err.status === 409 && /already being moved to sql2/.test(err.message));
+        await assert.rejects(api.post(`/api/databases/${id}/replicas/${ids.sql2}/remove`, { confirm: NAME }), (err) => err.status === 409 && /Cancel the move/.test(err.message));
+        compose('restart', 'controller');
+        await waitFor('the controller after restart', controllerUp, { timeout: 120_000 });
+        await ready();
+        await insert('sql1', 'while it waited');
+        await waitFor('both servers reachable again', async () => (await api.get('/api/servers')).every((s) => s.health?.ok), { timeout: 120_000 });
+        await api.post(`/api/databases/${id}/move/switch`);
+        const op = await succeeded(api.waitOp(first));
+        assert.deepEqual(await notes('sql2'), ['before the move', 'while it waited']);
+        assert.equal(await onServer('sql1'), null, 'the old copy is gone');
+        assert.deepEqual(await roles(), { sql2: 'primary' });
+        assert.equal((await detail()).move, null);
+        assert.equal(op.steps.find((s) => s.name === 'last_log').detail, 'Taken');
+
+        // Back to sql1 as soon as the copy is ready, and sql2 goes on as a secondary.
+        await waitFor('the health check to see it on sql2', () => api.get(`/api/databases/${id}/move-preflight?server_id=${ids.sql1}`));
+        await insert('sql2', 'on sql2');
+        await succeeded(api.waitOp(await move('sql1', { switch_when: 'ready', old_copy: 'keep' })));
+        assert.deepEqual(await notes('sql1'), ['before the move', 'while it waited', 'on sql2']);
+        assert.deepEqual(await roles(), { sql1: 'primary', sql2: 'secondary' });
+        assert.equal(await onServer('sql2'), 'RESTORING');
+
+        // Cancelled: the copy the move made is dropped, and nothing else changes.
+        await api.post(`/api/databases/${id}/replicas/${ids.sql2}/remove`, { confirm: NAME, action: 'drop' });
+        await waitFor('the copy on sql2 to be gone', async () => (await onServer('sql2')) === null);
+        const third = await waitFor('the move to start', () => move('sql2', { switch_when: 'at', switch_at: new Date(Date.now() + 3_600_000).toISOString() }));
+        await ready();
+        assert.ok((await detail()).move.switch_at);
+        await api.post(`/api/databases/${id}/move/cancel`);
+        const cancelled = await api.waitOp(third);
+        assert.equal(cancelled.status, 'resolved', opSummary(cancelled));
+        assert.equal(await onServer('sql2'), null);
+        assert.equal(await onServer('sql1'), 'ONLINE');
+        assert.deepEqual(await roles(), { sql1: 'primary' });
+    } finally {
+        if (process.env.IT_KEEP !== '1') {
+            await api.post(`/api/databases/${id}/move/cancel`).catch(() => {});
+            for (const s of ['sql1', 'sql2']) await api.post(`/api/databases/${id}/replicas/${ids[s]}/remove`, { confirm: NAME }).catch(() => {});
+            await api.post(`/api/databases/${id}/unmanage`, { confirm: NAME }).catch(() => {});
+            for (const s of ['sql1', 'sql2']) await q(s, `IF DB_ID(N'${NAME}') IS NOT NULL DROP DATABASE ${NAME};`).catch(() => {});
         }
     }
 });

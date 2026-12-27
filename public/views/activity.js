@@ -4,7 +4,7 @@
 import { h, clear, dataTable, badge, timeTag } from '../dom.js';
 import { get } from '../api.js';
 import { formatDuration } from './overview.js';
-import { opTitle, opActions, stepList, actorText, STATUS_KIND } from './operations.js';
+import { opTitle, opActions, stepList, actorText, statusBadge, STATUS_KIND } from './operations.js';
 
 /** What kind of problem an alert is (alerts.js conditions). */
 export const KIND_LABEL = {
@@ -150,7 +150,7 @@ async function runningSection() {
                     label: 'What',
                     header: true,
                     cell: (o) => {
-                        const text = [opTitle(o, { links: false }), ' ', badge(o.status, STATUS_KIND[o.status]), o.current_step ? h('span.line.small.muted', `Now: ${o.steps.find((s) => s.name === o.current_step)?.label ?? o.current_step}`) : null];
+                        const text = [opTitle(o, { links: false }), ' ', statusBadge(o), o.current_step ? h('span.line.small.muted', `Now: ${o.steps.find((s) => s.name === o.current_step)?.label ?? o.current_step}`) : null];
                         return o.steps.length ? text : plain(text);
                     },
                     detail: (o) => (o.steps.length ? stepList(o) : null),
@@ -223,7 +223,7 @@ function childList(children, parent) {
                 opTitle(c, { links: false }),
                 c.database_id && c.database_id !== parent.database_id ? ` of ${c.database_name ?? `#${c.database_id}`}` : '',
                 ' ',
-                badge(c.status, STATUS_KIND[c.status]),
+                statusBadge(c),
                 c.error && c.status !== 'succeeded' ? h('div.small.error-text', c.error) : null,
                 ['failed', 'interrupted'].includes(c.status) && c.steps.length ? stepList(c) : null,
                 c.events.length ? eventList(c.events, c) : null,
@@ -265,7 +265,7 @@ export function activityTable(items, { caption, view = {}, empty = 'Nothing here
                     const text = [
                         opTitle(o, { links: false }),
                         ' ',
-                        badge(o.status, STATUS_KIND[o.status]),
+                        statusBadge(o),
                         duration ? h('span.small.muted', ` ${duration}`) : null,
                         o.error && o.status !== 'succeeded' ? h(`span.line.small${o.status === 'stopped' ? '.muted' : '.error-text'}`, o.error) : null,
                     ];
