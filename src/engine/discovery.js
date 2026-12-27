@@ -119,7 +119,7 @@ export async function scanForeign(db) {
         if (own) {
             // Still being recorded by its own operation: leave it alone.
             if (['running', 'queued'].includes(own.op.status)) continue;
-            if (await tryImportOwn(db, server, bs, own.relPath)) {
+            if (await tryImportOwn(db, server, bs, own.relPath, own.op.params.pin)) {
                 changed = true;
                 continue;
             }
@@ -185,11 +185,11 @@ export function ownBackupClaim(db, server, bs) {
     return recorded.includes(relPath) ? { op, relPath } : null;
 }
 
-async function tryImportOwn(db, server, bs, relPath) {
+async function tryImportOwn(db, server, bs, relPath, pin) {
     if (backups.byRelPath(relPath)) return false;
     // Only a file still on the shared folder; 'unknown' (nobody could look) waits for the next scan.
     if ((await share.exists({ database_id: db.id, server_id: server.id, rel_path: relPath }, { prefer: server.id })) !== true) return false;
-    const file = recordBackupFile({ db, server, bs, relPath });
+    const file = recordBackupFile({ db, server, bs, relPath, pin });
     events.add('warn', 'backup', `Found a ${bs.type} backup Mostly-On took but had not recorded (${relPath}); it is recorded now`, {
         databaseId: db.id,
         serverId: server.id,

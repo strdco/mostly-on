@@ -41,6 +41,7 @@ SQL Server Express Edition has no SQL Server Agent, and for anything less than E
 - [How it works](#how-it-works)
 - [Failover, step by step](#failover-step-by-step)
 - [Moving a database to another server](#moving-a-database-to-another-server)
+- [Pinned backups](#pinned-backups)
 - [Test restores](#test-restores)
 - [Jobs](#jobs)
 - [Webhooks](#webhooks)
@@ -278,7 +279,7 @@ The **Servers** page shows whether each server is ready. A new version of Mostly
   - Only a readable (STANDBY) copy can be queried. Readers are forcibly disconnected at every restore. To prevent this, press **Pause sync**.
 
   ![With a 60-minute delay and log backups every 15 minutes, a delayed secondary is always between 60 and 75 minutes old](docs/images/delayed-secondary.png)
-- **Retention.** Old backup files are deleted after the number of days you define (Settings), per backup type; a database can have its own, overriding, values. Files required by a secondary are always kept even after the retention period. Backups from dropped databases are subject to the same retention policies. A database you stop managing yourself keeps its files until you delete them.
+- **Retention.** Old backup files are deleted after the number of days you define (Settings), per backup type; a database can have its own, overriding, values. Files required by a secondary are always kept even after the retention period, and so are [pinned backups](#pinned-backups). Backups from dropped databases are subject to the same retention policies. A database you stop managing yourself keeps its files until you delete them.
 - FULL backups are always kept at least as long as DIFF and LOG backups, as those would be useless without the FULL they build on; Mostly-On will refuse settings that would break this rule.
 - **Descriptions.** When a name like `md_01` doesn't tell you what a database is, press **Add description** on the database's page and write it down: the customer, say. An **(i)** next to the database's name on the Overview and on the server's page then shows it as a tooltip. A database dropped and created again under the same name starts without one.
 - **Alerts.** Mostly-On alerts you once when a problem starts, then reminds you every few hours while it lasts, and sends one notice when it is resolved. Alerts cover:
@@ -323,7 +324,7 @@ On servers where databases are more frequently created and dropped, **Manage dat
 - **New databases are managed by themselves.** A user database is managed a minute after it appears, so an application has time to set it up (switch it to FULL recovery, for example). Turning it on also manages the user databases already on the server that Mostly-On does not manage yet; the dialog lists them first.
 - **Databases are log-shipped to the server you choose.** A database in FULL recovery gets a secondary once its first FULL backup has completed. Databases not in FULL recovery are backed up only.
 - **Servers are paired.** Configuring sql1 to automatically ship to sql2 will also set sql2 to ship back to sql1. This is relevant in case of a failover, in which case the primary and secondary roles will reverse.
-- **Dropped databases stop being managed.** A managed database that has been gone from its server for 30 minutes (Settings, **Monitoring**) is no longer managed. Until then, the Overview shows it as **dropped**, with no alerts or backups. Backups are kept until the retention policy removes them. A database dropped and created again under the same name counts as a new database.
+- **Dropped databases stop being managed.** A managed database that has been gone from its server for 30 minutes (Settings, **Monitoring**) is no longer managed. Until then, the Overview shows it as **dropped**, with no alerts or backups. Backups are kept until the retention policy removes them. Pinned backups stay until you delete the files yourself. A database dropped and created again under the same name counts as a new database.
 - **What it leaves untouched:** System databases, a database with the name of a log-shipped database on another server (a log-shipped name is taken on every server), and databases you stopped managing yourself (until you manage them again). Databases you manage by hand never get a secondary automatically.
 
 ---
@@ -434,6 +435,32 @@ The tail-log backup and the other backups from after the point in time stay on t
 Click the **Remove** button on a server to stop managing it.
 
 A removed server is no longer contacted or listed, and nothing on the SQL Server itself is changed. The backups it took stay usable until retention deletes them. Registering a server under the same name later brings its record back, with the new connection details.
+
+---
+
+## Pinned backups
+
+Some databases need to go back to the same known state now and then: a test environment between test rounds, or any database if an upgrade goes wrong. Pin a FULL backup, and Mostly-On keeps it until you unpin it, however old it gets. Putting the database back to it takes one button, with no point in time to choose.
+
+**To pin a backup**, on the database's page:
+
+- **Backup**, **Full backup (pinned)…** takes a new one now. Give it a name if you like, such as *Before release 4.2*.
+- Or turn on the **Pinned** switch of a FULL backup you already have: **Show more…**, *Backup history*. Choose **Full backups only** there if log backups crowd the list.
+
+**To restore one**, press **Restore…** next to it under *Pinned backups*, and type the database's name to confirm. The database goes back to exactly that backup.
+
+> [!WARNING]
+> Restoring a pinned backup replaces the database: **every change made since that backup disappears**, and everyone using the database is disconnected. To be able to come back to how it is now, take another pinned backup first.
+
+- **Checked first.** Mostly-On makes sure the file is there, is the backup it took, and can be read by that server before it disconnects anyone.
+- **Secondaries follow.** They are restored to the same backup, then carry on with the next log backup.
+- **Any user database,** also one in SIMPLE recovery that is otherwise only backed up. In FULL recovery, a tail-log backup is taken first, as in a rollback. In SIMPLE recovery there are no log backups, so the changes made since the last FULL backup are not in any backup.
+- **As often as you like,** and in any order: after going back to an older pinned backup, you can still go forward to a newer one.
+- **FULL backups only.** For any other moment, use [Restore…](#restoring-to-a-point-in-time).
+- **System databases** can be pinned, but Mostly-On never restores them.
+- A pinned backup of an earlier database with the same name (dropped and created again) is kept, but has to be restored by hand.
+
+Unpinning deletes nothing by itself: the backup is subject to retention again, so an old one goes at the next clean-up.
 
 ---
 
@@ -635,7 +662,7 @@ This is a mixed list of intentional design choices and possible future improveme
 - **Old undo files of readable secondaries stay behind.** A readable (STANDBY) copy needs an undo file (`.tuf`) in its standby folder, which is the server's data folder unless you set another one. Each time such a copy starts over (it is added, reinitialized or rolled back, or switched to readable), Mostly-On gives it a new undo file, `<database>.<date and time>.tuf`, and the previous one stays in the folder.
   - Why: SQL Server refuses to overwrite an undo file left behind by an earlier copy unless the login is a sysadmin (error 3441, "its standby file was inaccessible"), and nothing inside SQL Server can delete it.
   - The files are small. You can delete old ones by hand, but never the one the copy uses now: it is the one changed most recently, because it is rewritten at every restore. Deleting the file in use makes the next restore fail.
-- **Backups-only databases are never restored by Mostly-On.** Restore them by hand from their `<database>@<server>` folder. Restoring master needs the SQL Server started in single-user mode; see Microsoft's documentation.
+- **Backups-only databases have no point-in-time restore.** Mostly-On only restores their [pinned backups](#pinned-backups), and never a system database. Restore anything else by hand from their `<database>@<server>` folder. Restoring master needs the SQL Server started in single-user mode; see Microsoft's documentation.
 - **model usually gets LOG backups every 5 minutes.** On most editions model is in FULL recovery, so that new databases start in FULL recovery too. Its log backups are tiny; switch its LOG schedule off on its page if you don't want them. Don't switch model to SIMPLE recovery: new databases would start in SIMPLE.
 - **A log-shipped name is taken on every server.** A log-shipped database is one database on every server, so a database with the same name on another server cannot be managed, not even as backups only.
 - **A test restore's time is the restore's own, but not alone on the server.** Two test restores never overlap, but backups, log shipping restores and CHECKDB of other databases on that server can still slow it down.

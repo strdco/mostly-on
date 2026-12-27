@@ -38,3 +38,11 @@ test('gives up after waitMs and returns the state it last read', async () => {
     assert.deepEqual(await waitWhileStartingUp(f.read, f.opts), { state: 'RECOVERING' });
     assert.deepEqual(f.reads, [0, 1000, 2000, 3000, 4000, 5000]);
 });
+
+test('ONLINE with nothing known about its history yet is still starting up; without that column it is not', async () => {
+    const states = [{ state: 'ONLINE', familyGuid: null, lastLogBackupLsn: null }, { state: 'ONLINE', familyGuid: 'f', lastLogBackupLsn: '1' }];
+    const f = fake([]);
+    let i = 0;
+    assert.deepEqual(await waitWhileStartingUp(async () => states[i++], f.opts), states[1]);
+    assert.equal(i, 2);
+});

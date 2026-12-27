@@ -10,6 +10,8 @@
 //   5. start sql1: its copy is out of sync; reinitialize it and it ships again
 //   5b. restore copies as they were at a point in time (from the backups, and after a fresh log backup)
 //   5c. roll the database back to a point in time; the secondary follows the new branch
+//   5c2. rolling back to before an earlier rollback; the secondary follows
+//   5c3. pinned backups: restored twice, the very first FULL, and one on an abandoned branch; the secondary follows each time
 //   5g. jobs: run as Mostly-On's login on the primary, one at a time, stopped by hand, and after a failover
 //   5h. test restores: never on the primary, one at a time per server, timed, CHECKDB finds damage that
 //       backup checksums cannot, the copies are dropped again, and a failover moves them to the former primary
@@ -395,6 +397,81 @@ test('5c. a rollback puts the database back to a point in time; the secondary fo
     const r = await replica(secondary);
     assert.equal(r.chain_state, 'ok', r.chain_reason);
     assert.equal(r.lag.files, 0, 'caught up');
+});
+
+/** After a rollback or restore, the secondary must go on with the next log backup. */
+async function assertFollows(primary, secondary, note) {
+    assert.equal((await replica(secondary)).chain_state, 'ok', (await replica(secondary)).chain_reason);
+    await insertRow(primary, note);
+    await shipTo(secondary);
+    const r = await replica(secondary);
+    assert.equal(r.chain_state, 'ok', r.chain_reason);
+    assert.equal(r.lag.files, 0, 'caught up');
+}
+
+test('5c2. a rollback to before an earlier rollback: the secondary follows', async () => {
+    const primary = await primaryName();
+    const secondary = primary === 'sql1' ? 'sql2' : 'sql1';
+    const times = [];
+    for (const note of ['rb2 first', 'rb2 second', 'rb2 third']) {
+        await insertRow(primary, note);
+        await logBackup();
+        await sleep(2500);
+        times.push(await serverNow(primary));
+        await sleep(2500);
+    }
+    await pointInTime({ mode: 'rollback', at: times[1], confirm: DB });
+    assert.deepEqual([await rowCount(primary, 'rb2 second'), await rowCount(primary, 'rb2 third')], [1, 0]);
+    await assertFollows(primary, secondary, 'after rb2 one');
+    await waitFor('a health check to see it online again', async () => (await api.get(`/api/databases/${dbId}/restore-range`)).primary.ok);
+    await pointInTime({ mode: 'rollback', at: times[0], confirm: DB });
+    assert.deepEqual([await rowCount(primary, 'rb2 first'), await rowCount(primary, 'rb2 second'), await rowCount(primary, 'after rb2 one')], [1, 0, 0]);
+    await assertFollows(primary, secondary, 'after rb2 two');
+});
+
+test('5c3. a pinned backup is restored again and again, and the secondary follows', async () => {
+    const primary = await primaryName();
+    const secondary = primary === 'sql1' ? 'sql2' : 'sql1';
+    const restore = async (fileId) => {
+        const { operation } = await api.post(`/api/databases/${dbId}/backups/${fileId}/restore`, { confirm: DB });
+        return succeeded(api.waitOp(operation.id));
+    };
+    await insertRow(primary, 'pin keep');
+    const { operation } = await api.post(`/api/databases/${dbId}/backups`, { type: 'FULL', pinned: true, name: 'Clean data' });
+    const pinnedId = (await succeeded(api.waitOp(operation.id))).ctx.fileId;
+    const [pinned] = (await api.get(`/api/databases/${dbId}`)).pinned_backups;
+    assert.deepEqual([pinned.id, pinned.pin_name, pinned.pinned_by, pinned.problem], [pinnedId, 'Clean data', 'admin', null]);
+    const owner = await dbOwner(primary);
+    await assert.rejects(api.post(`/api/databases/${dbId}/backups/${pinnedId}/restore`, { confirm: 'nope' }), /Type the database name/);
+
+    for (const round of [1, 2]) {
+        await insertRow(primary, `pin gone ${round}`);
+        const op = await restore(pinnedId);
+        assert.equal(op.type, 'pitr_rollback');
+        assert.match(op.steps.find((s) => s.name === 'secondaries').detail, new RegExp(`${secondary}: restored to the pinned backup`));
+        assert.match(op.steps.find((s) => s.name === 'first_log').detail, /LOG backup #\d+/, 'a log backup, not a FULL, continues the chain');
+        assert.equal(await rowCount(primary, 'pin keep'), 1);
+        assert.equal(await rowCount(primary, `pin gone ${round}`), 0);
+        assert.equal(await dbOwner(primary), owner, 'the owner is kept');
+        await assertFollows(primary, secondary, `pin after ${round}`);
+    }
+    assert.equal(await rowCount(primary, 'pin after 1'), 0, 'the second restore dropped what came after the first');
+
+    // The very first FULL: when it was taken, the database had no log chain yet.
+    const first = (await api.get(`/api/databases/${dbId}/backups?type=FULL&limit=500`)).at(-1);
+    await api.put(`/api/databases/${dbId}/backups/${first.id}/pin`, { pinned: true });
+    const op = await restore(first.id);
+    assert.equal(await rowCount(primary, 'before shipping'), 1);
+    assert.equal(await rowCount(primary, 'pin keep'), 0);
+    assert.match(op.steps.find((s) => s.name === 'first_log').detail, /LOG backup #\d+/);
+    await assertFollows(primary, secondary, 'after the first FULL');
+
+    // Forward again, to a backup that is on an abandoned branch now.
+    await restore(pinnedId);
+    assert.equal(await rowCount(primary, 'pin keep'), 1);
+    await assertFollows(primary, secondary, 'pin after forward');
+    await api.put(`/api/databases/${dbId}/backups/${first.id}/pin`, { pinned: false });
+    assert.deepEqual((await api.get(`/api/databases/${dbId}`)).pinned_backups.map((f) => f.id), [pinnedId]);
 });
 
 test('5d. a delayed secondary holds back young logs, can never take over, and catches up once the delay is removed', async () => {
@@ -811,6 +888,36 @@ test('8. system databases and SIMPLE databases are backed up on their own server
         // Never shipped or restored.
         await assert.rejects(api.post(`/api/databases/${id}/secondaries`, { server_id: ids.sql2, source: 'new_full', restore_mode: 'norecovery' }), conflict(/managed as backups only/));
         await assert.rejects(api.get(`/api/databases/${id}/restore-range`), conflict(/does not perform managed restores\. Backup files live in ItScratch@sql1/));
+
+        // But a pinned backup of a SIMPLE database can be restored: it goes OFFLINE, there is no tail-log backup.
+        const marks = async () => (await q('sql1', `SELECT note FROM ${SCRATCH}.dbo.marks ORDER BY note;`)).map((r) => r.note);
+        await q('sql1', `CREATE TABLE ${SCRATCH}.dbo.marks (note varchar(20) NOT NULL, CONSTRAINT PK_marks PRIMARY KEY CLUSTERED (note)); INSERT INTO ${SCRATCH}.dbo.marks (note) VALUES ('keep');`);
+        const pin = (await succeeded(api.waitOp((await api.post(`/api/databases/${id}/backups`, { type: 'FULL', pinned: true })).operation.id))).ctx;
+        const restorePin = async () => api.waitOp((await api.post(`/api/databases/${id}/backups/${pin.fileId}/restore`, { confirm: SCRATCH })).operation.id);
+        const scratchOwner = async () => (await q('sql1', 'SELECT SUSER_SNAME(owner_sid) AS owner FROM sys.databases WHERE name=@name;', { name: SCRATCH }))[0].owner;
+        const ownerWas = await scratchOwner();
+        for (const round of [1, 2]) {
+            await q('sql1', `INSERT INTO ${SCRATCH}.dbo.marks (note) VALUES ('gone ${round}');`);
+            const op = await succeeded(restorePin());
+            assert.match(op.steps.find((x) => x.name === 'tail_log').detail, /is offline/);
+            assert.match(op.steps.find((x) => x.name === 'first_log').detail, /^Not needed/);
+            assert.deepEqual(await marks(), ['keep']);
+            assert.equal(await dbState('sql1', SCRATCH), 'ONLINE');
+            assert.equal(await scratchOwner(), ownerWas);
+        }
+        // Its file gone: refused before anyone is disconnected.
+        const onShare = `/var/opt/mssql/backup/${pin.relPath}`;
+        compose('exec', '-T', 'sql1', 'mv', onShare, `${onShare}.away`);
+        await q('sql1', `INSERT INTO ${SCRATCH}.dbo.marks (note) VALUES ('still here');`);
+        const failed = await restorePin();
+        assert.equal(failed.status, 'failed');
+        assert.equal(failed.steps.find((x) => x.status === 'failed').name, 'validate');
+        assert.match(failed.error, /missing from the backup share/);
+        assert.deepEqual(await marks(), ['keep', 'still here']);
+        await assert.rejects(api.post(`/api/databases/${id}/backups/${pin.fileId}/restore`, { confirm: SCRATCH }), conflict(/missing from the backup share\. Put it back/));
+        compose('exec', '-T', 'sql1', 'mv', `${onShare}.away`, onShare);
+        await succeeded(api.post(`/api/operations/${failed.id}/resume`).then(() => api.waitOp(failed.id)));
+        assert.deepEqual(await marks(), ['keep']);
 
         // Switched to FULL recovery, it gets LOG backups (the first one is a FULL, which starts the log chain).
         await q('sql1', `ALTER DATABASE ${SCRATCH} SET RECOVERY FULL;`);

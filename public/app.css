@@ -1067,6 +1067,9 @@ fieldset.days > .field label { font-weight: normal; color: var(--muted); }
 .setting-switch > .hint { flex-basis: 100%; font-size: 0.8rem; color: var(--muted); }
 .auto-target { margin-block: 0.75rem 0; }
 .inline-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+/* A choice above a table of what it lists. */
+.table-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-end: 0.75rem; }
+.table-filter > select { inline-size: auto; }
 .stack-tight { display: grid; gap: 0.5rem; }
 .stack-tight > p { margin: 0; }
 /* Default schedules: type, schedule, Edit, one line each. */

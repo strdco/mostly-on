@@ -104,14 +104,21 @@ export function restoreDelayChangeBlocker(db, rep) {
     return null;
 }
 
-/** Records the fork the recovered copy is on as a child of the lineage tip. */
+/**
+ * Records the fork the recovered copy is on, as a child of the fork its last
+ * restored backup was on (ctx.state.parentForkGuid), else of the lineage tip.
+ */
 export async function recordFork(db, server, ctx) {
     const live = await inspect.dbRestoreState(server.id, db.name);
     if (!live?.recoveryForkGuid) throw new Error(`${server.name} reports no recovery fork for ${db.name}`);
     if (ctx.state.oldForkGuid) forks.ensureRoot(db.id, ctx.state.oldForkGuid);
-    const tip = forks.tip(db.id);
-    if (tip === live.recoveryForkGuid) return 'The new branch of the database history is already recorded';
-    forks.addChild(db.id, { forkGuid: live.recoveryForkGuid, parentForkGuid: tip, forkPointLsn: live.forkPointLsn, operationId: ctx.op.id });
+    const added = forks.recordRecovered(db.id, {
+        forkGuid: live.recoveryForkGuid,
+        forkPointLsn: live.forkPointLsn,
+        parentForkGuid: ctx.state.parentForkGuid ?? null,
+        operationId: ctx.op.id,
+    });
+    if (!added) return 'The new branch of the database history is already recorded';
     return `${db.name} continues on a new branch of its history (recovery fork ${live.recoveryForkGuid}, from LSN ${live.forkPointLsn})`;
 }
 
@@ -165,6 +172,7 @@ export function firstLogStep(db, target, holder, { trigger = 'failover', what = 
                     }
                 }
             } catch (err) {
+                if (err.notApplicable) return `Not needed: ${err.message}`;
                 return `Could not start it (${err.message}). The ${what} itself is complete; the LOG schedule takes the next backup.`;
             }
             const { operation, file } = await started.done;
