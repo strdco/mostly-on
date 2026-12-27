@@ -22,6 +22,7 @@ import { evaluateSoon } from '../../notify/alerts.js';
 import { syncFromHealth, unmanagedBackups } from '../../engine/discovery.js';
 import { manageDatabase } from '../../engine/manage.js';
 import { pendingDropAt } from '../../engine/auto-manage.js';
+import { moveStatus } from '../../engine/ops/move.js';
 import { publish } from '../../bus.js';
 import { dbFolder } from '../../paths.js';
 import { isBackupOnly, isSystemName, skippedTypes, dbLabel, SYSTEM_DATABASE_IDS, ONLY_FULL_MASTER } from '../../engine/backup-rules.js';
@@ -133,13 +134,15 @@ export function databaseRoutes(router) {
         const db = mustGet(idParam(ctx.params.id));
         return {
             ...summary(db),
+            move: moveStatus(db.id), // while it is being moved to another server
             foreignBackups: foreign.list(db.id),
             operations: ops.list({ databaseId: db.id, limit: 20 }).map((op) => withNames(op)),
             // Operations that wait for a person (Resume or Mark resolved), however many newer ones there are.
             stuck_operations: ops
                 .stuck(db.id)
                 .map((op) => withNames(op))
-                .filter((op) => op.resumable || op.resolvable),
+                .filter((op) => op.resumable || op.resolvable)
+                .filter((op, i, all) => !all.some((p) => p.id === op.parent_id)), // resuming the parent resumes it
         };
     });
 

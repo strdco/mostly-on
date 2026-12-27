@@ -1,3 +1,4 @@
+import { dbSize } from './space.js';
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, formatBytes, formatTime, timeTag, tooltip, menuButton } from '../dom.js';
 import { get, post, put } from '../api.js';
 import { stateTipBadge, stateText, chainBadge, lagTipBadge, formatDuration, restoreTime, busyText, busyNow, backupOnlyTag, typeNotApplicable, lastBackupBadge, lastTestCell } from './overview.js';
@@ -205,6 +206,65 @@ function radio(name, value, label, checked = false) {
     return h('div.check', input, h('label', { for: input.id }, label));
 }
 
+const plural = (n, what) => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
+
+/** What "Automatic" does, in one line (plan: GET copy-source). */
+function sourceText(plan) {
+    const full = plan.full && `the FULL backup from ${formatTime(plan.full.backup_finish).slice(0, 16)} (${formatBytes(plan.full.size_bytes)})`;
+    const logs = `${plural(plan.logs, 'log backup')}${plan.logs ? ` (${formatBytes(plan.log_bytes)})` : ''}`;
+    if (plan.source === 'latest') {
+        const parts = [full, plan.diff && `a DIFF (${formatBytes(plan.diff.size_bytes)})`, plan.logs && logs].filter(Boolean);
+        return `Uses ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}. No new backup needed.`;
+    }
+    if (plan.source === 'new_diff') return `Takes a new DIFF backup and uses ${full}. That is quicker than restoring ${logs}.`;
+    if (plan.reason === 'large_diff') return 'Takes a new FULL backup, because much of the database has changed since the last one.';
+    if (plan.reason === 'no_full') return 'Takes a new FULL backup first: there is none to start from yet.';
+    return `Takes a new FULL backup, because the ones already taken cannot be used. ${plan.problem}`;
+}
+
+/**
+ * Which backup a new copy starts from: a line that says so, and the choice behind "More…".
+ * update(serverId) asks what Automatic would do for that server.
+ */
+function sourceChoice(db) {
+    const TEXT = {
+        new_full: 'Takes a new FULL backup first.',
+        new_diff: 'Takes a new DIFF backup first, and uses the most recent FULL.',
+        latest: 'Uses the most recent FULL (and DIFF) backup, and every log backup since. No new backup is taken.',
+    };
+    const line = h('p.small', { role: 'status' });
+    const choices = h(
+        'fieldset.choices',
+        h('legend', 'Start from'),
+        radio('source', 'auto', 'Automatic: whatever is quickest', true),
+        radio('source', 'latest', 'The most recent FULL (and DIFF) backup already taken'),
+        radio('source', 'new_diff', 'A new DIFF backup, on top of the most recent FULL'),
+        radio('source', 'new_full', 'A new FULL backup'),
+    );
+    let auto = '';
+    const show = () => (line.textContent = TEXT[choices.querySelector('input:checked').value] ?? auto);
+    choices.addEventListener('change', show);
+    const node = h(
+        'div.source-choice',
+        line,
+        h('details.fold', h('summary', h('span.more-label', 'More…'), h('span.small.muted', ' which backup to start from')), h('div.stack', choices)),
+    );
+    let asked = 0;
+    const update = async (serverId) => {
+        const mine = ++asked;
+        auto = '';
+        show();
+        try {
+            const plan = await get(`/api/databases/${db.id}/copy-source?server_id=${serverId}`);
+            if (mine === asked) auto = sourceText(plan);
+        } catch {
+            /* the line stays empty: it is chosen when the copy starts */
+        }
+        if (mine === asked) show();
+    };
+    return { node, update };
+}
+
 function confirmNameInput(name) {
     return h('input', { type: 'text', name, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false' });
 }
@@ -284,7 +344,7 @@ async function seedDialog(db) {
         field('Overwrite the existing database', overwriteBox),
         field(`Type ${db.name} to confirm`, confirm),
     );
-
+    const source = sourceChoice(db);
 
     // "Add secondary" stays unusable until the check says the server can take a secondary;
     // it keeps focus and points at the status text, which says why.
@@ -303,6 +363,7 @@ async function seedDialog(db) {
         status.textContent = 'Checking the server…';
         setBlocked(true);
         overwrite.hidden = true;
+        source.update(target.value);
         try {
             const pf = await get(`/api/databases/${db.id}/seed-preflight?server_id=${target.value}`);
             if (mine !== check) return;
@@ -345,12 +406,7 @@ async function seedDialog(db) {
         fields: [
             field('Target server', target),
             status,
-            h(
-                'fieldset.choices',
-                h('legend', 'Start from'),
-                radio('source', 'new_full', 'A new FULL backup, taken now (recommended)', true),
-                radio('source', 'latest', 'The most recent FULL (and DIFF) backup already taken'),
-            ),
+            source.node,
             ...rm.fields,
             overwrite,
         ],
@@ -415,6 +471,174 @@ function delayedFailoverButton(r) {
     const tip = tooltip(button, `${r.server_name} is kept ${delayText(r.restore_delay_minutes)} behind on purpose, so it can never take over. To fail over to it, set its restore delay to 0 first (Settings).`);
     button.addEventListener('click', () => tip.show());
     return [button, tip.tip];
+}
+
+const MOVE_LEAVES = 'Logins, SQL Server Agent jobs and linked servers belong to the server, not to the database. Create the ones it needs on the new server first, and point the applications there after the switch.';
+
+/** "Move…": to which server, when users are interrupted, and what happens to the old copy. */
+async function moveDialog(db) {
+    const from = db.primary.server_name;
+    const servers = (await get('/api/servers')).filter((s) => s.enabled && s.id !== db.primary.server_id);
+    if (!servers.length) {
+        toast(`There is no other server to move ${db.name} to. Register one first (Servers page).`, 'err');
+        return null;
+    }
+    const target = h('select', { name: 'server_id', required: true }, servers.map((s) => h('option', { value: s.id }, s.name)));
+    const statusId = `st-${uid()}`;
+    const status = h('div.move-check', { id: statusId, role: 'status', 'aria-live': 'polite' });
+    target.setAttribute('aria-describedby', statusId);
+
+    const soon = new Date(Date.now() + 86_400_000);
+    soon.setHours(3, 0, 0, 0);
+    const time = h('input', { type: 'datetime-local', name: 'switch_at', value: localInputValue(soon).slice(0, 16) });
+    const timeField = field('Time', time, 'Your local time. If the copy is not ready by then, the move stops and tells you, rather than switching over at a moment nobody expects.');
+    const when = h(
+        'fieldset.choices',
+        h('legend', 'Switch over'),
+        h('p.small.muted', `Copying does not disturb anyone. When ${db.name} switches over, its users are disconnected while the last changes are copied.`),
+        radio('switch_when', 'ready', 'As soon as the copy is ready', true),
+        radio('switch_when', 'at', 'At a set time'),
+        radio('switch_when', 'ask', 'When I say so: a button on this page'),
+        timeField,
+    );
+    when.addEventListener('change', () => {
+        const at = when.querySelector('input:checked').value === 'at';
+        timeField.hidden = !at;
+        time.required = at;
+    });
+    timeField.hidden = true;
+
+    const old = h(
+        'fieldset.choices',
+        h('legend', `The old copy on ${from}`),
+        radio('old_copy', 'drop', `Drop it, once ${db.name} is online on the new server`, true),
+        radio('old_copy', 'keep', 'Keep it as a secondary, so you can fail back'),
+    );
+    const source = sourceChoice(db);
+
+    let submit = null;
+    let blocked = true;
+    const setBlocked = (b) => {
+        blocked = b;
+        if (b) submit?.setAttribute('aria-disabled', 'true');
+        else submit?.removeAttribute('aria-disabled');
+    };
+    let check = 0;
+    const preflight = async () => {
+        const mine = ++check;
+        setBlocked(true);
+        clear(status).append(h('p.muted', 'Checking the server…'));
+        source.update(target.value);
+        try {
+            const pf = await get(`/api/databases/${db.id}/move-preflight?server_id=${target.value}`);
+            if (mine !== check) return;
+            const keep = old.querySelector('input[value=keep]');
+            keep.disabled = !pf.canKeep;
+            if (!pf.canKeep && keep.checked) old.querySelector('input[value=drop]').checked = true;
+            source.node.hidden = pf.hasCopy;
+            clear(status).append(
+                h(
+                    'p',
+                    pf.hasCopy
+                        ? `${pf.to.name} is a secondary already, so there is nothing left to copy.`
+                        : `${dbSize(pf.size)} to copy. Files go to ${pf.dataPath}${pf.logPath === pf.dataPath ? '' : ` (data) and ${pf.logPath} (log)`}.`,
+                    pf.otherSecondaries.length ? ` ${pf.otherSecondaries.join(', ')} will receive the log backups from ${pf.to.name}.` : '',
+                ),
+                ...pf.warnings.map((w) => h('div.callout.warn', w)),
+            );
+            setBlocked(false);
+        } catch (err) {
+            if (mine === check) clear(status).append(h('p.error-text', err.message));
+        }
+    };
+    target.addEventListener('change', preflight);
+    preflight();
+
+    return formDialog({
+        title: `Move ${db.name} to another server`,
+        fields: [
+            field('Move to', target),
+            status,
+            when,
+            old,
+            source.node,
+            h('div.callout.note', h('strong', 'Not moved with it. '), MOVE_LEAVES),
+        ],
+        submitLabel: 'Move',
+        onOpen: ({ submit: button }) => {
+            submit = button;
+            submit.setAttribute('aria-describedby', statusId);
+            setBlocked(blocked);
+        },
+        onSubmit: (v) =>
+            post(`/api/databases/${db.id}/move`, {
+                server_id: Number(v.server_id),
+                switch_when: v.switch_when,
+                switch_at: v.switch_when === 'at' ? new Date(v.switch_at).toISOString() : null,
+                old_copy: v.old_copy,
+                source: v.source,
+            }),
+    });
+}
+
+/** The move under way: what it is doing, and while it waits, the buttons to switch over or cancel. */
+function moveCallout(db) {
+    const m = db.move;
+    if (!m || m.status !== 'running') return null; // one that stopped is listed with the stopped operations
+    if (!m.waiting) return h('div.callout.note', h('p', h('strong', `Moving to ${m.to}. `), m.step ? `Now: ${m.step}. ` : '', h('a', { href: '#/activity' }, 'Follow it in Activity')));
+    const answer = (action, options) =>
+        formDialog({ ...options, onSubmit: () => post(`/api/databases/${db.id}/move/${action}`) }).catch((err) => toast(err.message, 'err'));
+    return h(
+        'div.callout.note',
+        h('p', h('strong', `The copy on ${m.to} is ready. `), `${db.name} is still in use on ${m.from}, and the copy is kept up to date. `, m.switch_at ? ['It switches over at ', timeTag(m.switch_at), '.'] : 'Switch over when it suits its users.'),
+        h(
+            'div.actions',
+            h(
+                'button.primary',
+                {
+                    type: 'button',
+                    onclick: () =>
+                        answer('switch', {
+                            title: `Switch ${db.name} over to ${m.to} now?`,
+                            fields: [h('p', `Everyone using ${db.name} on ${m.from} is disconnected, and the last changes are copied. After that, applications have to connect to ${m.to}.`), h('p.muted', MOVE_LEAVES)],
+                            submitLabel: 'Switch over now',
+                        }),
+                },
+                'Switch over now',
+            ),
+            h(
+                'button',
+                {
+                    type: 'button',
+                    onclick: () =>
+                        answer('cancel', {
+                            title: `Cancel the move to ${m.to}?`,
+                            fields: [h('p', `${db.name} stays on ${m.from}. `, m.made_copy ? `The copy on ${m.to} is dropped.` : `${m.to} stays a secondary, as it was before.`)],
+                            submitLabel: 'Cancel the move',
+                            cancelLabel: 'Keep it going',
+                        }),
+                },
+                'Cancel the move',
+            ),
+        ),
+    );
+}
+
+/** "Move…"; when it cannot be used, its tooltip says why. System databases never move, so they have none. */
+function moveButton(db) {
+    if (db.system) return null;
+    const reason = db.backup_only
+        ? `${db.name} is managed as backups only, and a move needs log backups. Switch it to FULL recovery, stop managing it, then manage it again.`
+        : !db.primary
+          ? `${db.name} has no primary to move.`
+          : db.move
+            ? `${db.name} is already being moved to ${db.move.to}.`
+            : null;
+    if (!reason) return dialogButton('Move…', () => moveDialog(db));
+    const button = h('button', { type: 'button', 'aria-disabled': 'true' }, 'Move…');
+    const { tip, show } = tooltip(button, reason);
+    button.addEventListener('click', show);
+    return [button, tip];
 }
 
 /**
@@ -538,6 +762,8 @@ async function failoverDialog(db, r) {
 
 function reseedDialog(db, r) {
     const rm = restoreModeFields({ mode: r.restore_mode || 'norecovery' });
+    const source = sourceChoice(db);
+    source.update(r.server_id);
     return formDialog({
         title: `Reinitialize ${db.name} on ${r.server_name}`,
         fields: [
@@ -548,12 +774,7 @@ function reseedDialog(db, r) {
                 'Recommended. After a failover, the old copy may hold the only record of transactions the new primary never received. ' +
                     'The backup goes to the DIVERGED folder of the backup share and is never deleted automatically. Skipped if the copy cannot be backed up (for example while it is receiving logs).',
             ),
-            h(
-                'fieldset.choices',
-                h('legend', 'Start from'),
-                radio('source', 'new_full', 'A new FULL backup, taken now (recommended)', true),
-                radio('source', 'latest', 'The most recent FULL (and DIFF) backup already taken'),
-            ),
+            source.node,
             ...rm.fields,
             field(`Type ${db.name} to confirm`, confirmNameInput('confirm')),
         ],
@@ -1071,11 +1292,13 @@ export function databaseView(id) {
                           },
                           'Add secondary',
                       ),
+                moveButton(db),
                 stopButton(db),
             ),
             db.can_ship
                 ? h('div.callout.note', h('p', `${db.name} is in FULL recovery now. To give it secondaries, stop managing it, then manage it again: it is then log shipped.`))
                 : null,
+            moveCallout(db),
             recoveryCallout(db),
             stopped.length
                 ? h(

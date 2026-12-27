@@ -30,6 +30,17 @@ export function versionName(major) {
     return NAMES[major] ? `SQL Server ${NAMES[major]}` : `SQL Server ${major}.x`;
 }
 
+const EXPRESS = 4; // SERVERPROPERTY('EngineEdition')
+
+/**
+ * The most a database's data files may take together on SQL Server Express, in bytes:
+ * 50 GB from 2025, 10 GB before. Log files do not count. Null for other editions, or when unknown.
+ */
+export function expressSizeLimit(engineEdition, major) {
+    if (engineEdition !== EXPRESS || !Number.isInteger(major)) return null;
+    return (major >= 17 ? 50 : 10) * 1024 ** 3;
+}
+
 export function isSupported(major) {
     return Number.isInteger(major) && major >= MIN_MAJOR;
 }

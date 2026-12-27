@@ -1,8 +1,9 @@
 // Seed operation: puts a managed database on a new secondary (or re-seeds an
 // existing one) so that log shipping can take over.
 //
-//   base          take a fresh FULL on the primary, or pick the newest FULL
-//                 (+ its newest DIFF) whose log chain to now is complete
+//   base          pick the newest FULL (+ its newest DIFF) whose log chain to now is
+//                 complete, or take a DIFF or a FULL on the primary (source "auto"
+//                 chooses the quickest, seed-source.js)
 //   prepare       check the target; take an existing database offline if the
 //                 user confirmed the overwrite; derive MOVE targets from
 //                 RESTORE FILELISTONLY and the target's default paths
@@ -26,6 +27,9 @@ import { createOperation, runOperation } from '../operations.js';
 import { tryAcquire, holders, BusyError } from '../locks.js';
 import * as forks from '../../store/repos/forks.js';
 import { newestBaseOnLineage, chainGap } from '../chain.js';
+import { planSource, filesOf } from '../seed-source.js';
+import * as L from '../../lsn.js';
+import { formatBytes } from '../../../public/dom.js';
 import { restoreFile, refreshFileStatus, confirmOnDisk } from '../restore.js';
 import { buildMoves, undoFilePath } from '../restore-plan.js';
 import { checkLive, nudge } from '../restore-loop.js';
@@ -36,7 +40,8 @@ import { pathOpts } from '../context.js';
 import { publish } from '../../bus.js';
 import { nowIso } from '../../store/db.js';
 
-export const SOURCES = ['new_full', 'latest'];
+export const SOURCES = ['auto', 'new_full', 'new_diff', 'latest'];
+const SOURCE_TEXT = { auto: 'the backup that is quickest to start from', new_full: 'a fresh FULL backup', new_diff: 'the newest FULL and a fresh DIFF backup', latest: 'the latest FULL (+ DIFF)' };
 export const RESTORE_MODES = ['norecovery', 'standby'];
 const WAIT_FOR_BACKUP_MS = 30 * 60_000;
 
@@ -113,7 +118,7 @@ export async function seedPreflight(databaseId, targetServerId, { reseed = false
  */
 export async function startSeed(
     databaseId,
-    { serverId, source = 'new_full', restoreMode = 'norecovery', overwrite = false, confirm = null, reseed = false, safetyBackup = false, actor = null },
+    { serverId, source = 'auto', restoreMode = 'norecovery', overwrite = false, confirm = null, reseed = false, safetyBackup = false, parentId = null, actor = null },
 ) {
     if (!SOURCES.includes(source)) throw fail(400, `source must be one of ${SOURCES.join(', ')}`);
     if (!RESTORE_MODES.includes(restoreMode)) throw fail(400, `restore_mode must be one of ${RESTORE_MODES.join(', ')}`);
@@ -152,11 +157,11 @@ export async function startSeed(
         };
         databases.addSecondary({ databaseId: db.id, serverId: target.id, restoreMode });
         const stepDefs = seedSteps({ db, target, params });
-        const operation = createOperation({ type: reseed ? 'reseed' : 'seed', databaseId: db.id, serverId: target.id, params, stepDefs, createdBy: actor });
+        const operation = createOperation({ type: reseed ? 'reseed' : 'seed', databaseId: db.id, serverId: target.id, parentId, params, stepDefs, createdBy: actor });
         events.add(
             reseed ? 'warn' : 'info',
             'seed',
-            `${reseed ? 'Reseeding' : 'Seeding'} ${db.name} on ${target.name} from ${source === 'new_full' ? 'a fresh FULL backup' : 'the latest FULL (+ DIFF)'}${params.overwrite ? ', replacing the existing copy' : ''}${params.safetyBackup ? ' after a safety backup of it' : ''}`,
+            `${reseed ? 'Reseeding' : 'Seeding'} ${db.name} on ${target.name} from ${SOURCE_TEXT[source]}${params.overwrite ? ', replacing the existing copy' : ''}${params.safetyBackup ? ' after a safety backup of it' : ''}`,
             { databaseId: db.id, serverId: target.id, operationId: operation.id, errorLog: [target.id] },
         );
         publish('replica.changed', { databaseId: db.id, serverId: target.id });
@@ -215,18 +220,20 @@ export function seedSteps({ db, target, params }) {
     const steps = [
         {
             name: 'base',
-            label: params.source === 'new_full' ? 'Take a FULL backup on the primary' : 'Use the newest FULL (and DIFF) backup',
+            label: { auto: 'Choose the backup to start from', new_full: 'Take a FULL backup on the primary', new_diff: 'Take a DIFF backup on the primary', latest: 'Use the newest FULL (and DIFF) backup' }[params.source],
             check: (ctx) => {
                 if (ctx.state.fullFileId) return `Using FULL #${ctx.state.fullFileId}${ctx.state.diffFileId ? ` and DIFF #${ctx.state.diffFileId}` : ''}`;
                 // Crash while the child backup ran: reuse it if it completed (startup reconcile settles it).
                 const child = ctx.state.backupOpId ? opsRepo.get(ctx.state.backupOpId) : null;
-                if (child?.status === 'succeeded' && child.ctx.fileId) {
-                    ctx.save({ fullFileId: child.ctx.fileId, diffFileId: null });
-                    return `Using FULL #${child.ctx.fileId} from backup operation #${child.id}`;
-                }
-                return false;
+                const taken = child?.status === 'succeeded' && child.ctx.fileId ? baseOf(backups.get(child.ctx.fileId)) : null;
+                if (!taken) return false;
+                ctx.save(taken.ids);
+                return `Using ${taken.text} from backup operation #${child.id}`;
             },
-            run: (ctx) => (params.source === 'new_full' ? takeFull(ctx, db) : pickLatest(ctx, db)),
+            run: (ctx) => {
+                if (params.source === 'auto') return chooseBase(ctx, db, target);
+                return params.source === 'latest' ? pickLatest(ctx, db) : takeBase(ctx, db, params.source === 'new_diff' ? 'DIFF' : 'FULL');
+            },
         },
         {
             name: 'prepare',
@@ -429,12 +436,65 @@ async function recordPosition(db, target, file) {
     return `${file.rel_path} restored`;
 }
 
-async function takeFull(ctx, db) {
+/** What to restore for a FULL or DIFF just taken: { ids, text }, or null for a DIFF whose FULL is not there. */
+function baseOf(file) {
+    if (file?.type === 'FULL') return { ids: { fullFileId: file.id, diffFileId: null }, text: `FULL #${file.id} ${file.rel_path}` };
+    const full = file?.type === 'DIFF' && file.differential_base_guid ? backups.byUuid(file.differential_base_guid) : null;
+    if (full?.file_status !== 'present' || full.database_id !== file.database_id) return null;
+    return { ids: { fullFileId: full.id, diffFileId: file.id }, text: `DIFF #${file.id} ${file.rel_path}, on FULL #${full.id} ${full.rel_path}` };
+}
+
+/**
+ * Source "auto": the backups already taken if restoring them is quick, else a new DIFF or FULL.
+ * Every file it relies on is looked for first, so a missing one leads to a new FULL, not to a failure.
+ */
+async function chooseBase(ctx, db, target) {
+    await refreshFileStatus(filesOf(db).filter((f) => f.type === 'FULL' || f.type === 'DIFF'));
+    await refreshFileStatus(planSource(db, target.id).logs);
+    let plan = planSource(db, target.id);
+    if (plan.source === 'latest' && (await unknownLogBackup(db, target))) {
+        plan = { ...plan, source: 'new_full', reason: 'unusable', problem: 'A log backup was taken that Mostly-On does not have (by another tool?).' };
+    }
+    const logs = `${plan.logs.length} log backup${plan.logs.length === 1 ? '' : 's'} (${formatBytes(plan.logBytes)})`;
+    if (plan.source === 'latest') {
+        ctx.save({ fullFileId: plan.full.id, diffFileId: plan.diff?.id ?? null });
+        return `No new backup needed: FULL #${plan.full.id} ${plan.full.rel_path}${plan.diff ? `, DIFF #${plan.diff.id} ${plan.diff.rel_path}` : ''}, then ${logs}`;
+    }
+    const why = {
+        many_logs: `A new DIFF is quicker than restoring ${logs}`,
+        large_diff: `A new FULL, because much of the database has changed since the last one`,
+        no_full: 'A new FULL, because there is none to start from',
+        unusable: `A new FULL, because the backups already taken cannot be used. ${plan.problem}`,
+    }[plan.reason];
+    ctx.progress(why);
+    return `${why}. ${await takeBase(ctx, db, plan.source === 'new_diff' ? 'DIFF' : 'FULL')}`;
+}
+
+/**
+ * True if the primary's log has been backed up further than the newest log backup in the catalog:
+ * the copy could never get past that. A log backup being recorded right now looks the same, so it looks twice.
+ */
+async function unknownLogBackup(db, target) {
+    const ahead = async () => {
+        const primary = databases.primaryOf(db.id);
+        const state = primary && (await inspect.dbBackupStateStarted(primary.server_id, db.name));
+        const { full, diff, logs } = planSource(db, target.id);
+        const end = (logs.at(-1) ?? diff ?? full)?.last_lsn;
+        return !!state?.lastLogBackupLsn && !!end && L.gt(state.lastLogBackupLsn, end);
+    };
+    if (!(await ahead())) return false;
+    for (let i = 0; i < 60 && holders(db.id).includes('log'); i++) await sleep(5000);
+    await sleep(2000);
+    return ahead();
+}
+
+/** Takes a FULL or DIFF on the primary. A DIFF that cannot be used (its FULL is gone, or not Mostly-On's) becomes a FULL. */
+async function takeBase(ctx, db, type) {
     const deadline = Date.now() + WAIT_FOR_BACKUP_MS;
     for (;;) {
         let started;
         try {
-            started = await startBackup(db.id, 'FULL', { trigger: 'seed', parentId: ctx.op.id });
+            started = await startBackup(db.id, type, { trigger: 'seed', parentId: ctx.op.id });
         } catch (err) {
             if (err instanceof BusyError && Date.now() < deadline) {
                 ctx.progress('Waiting for a running FULL or DIFF backup to finish');
@@ -444,19 +504,23 @@ async function takeFull(ctx, db) {
             throw err;
         }
         ctx.save({ backupOpId: started.operation.id });
-        ctx.progress(`FULL backup running (operation #${started.operation.id})`);
+        ctx.progress(`${started.type} backup running (operation #${started.operation.id})`);
         const { operation, file } = await started.done;
-        if (operation.status !== 'succeeded' || !file) throw new Error(`The FULL backup (operation #${operation.id}) failed: ${operation.error}`);
-        ctx.save({ fullFileId: file.id, diffFileId: null });
-        return `FULL #${file.id} ${file.rel_path}`;
+        if (operation.status !== 'succeeded' || !file) throw new Error(`The ${started.type} backup (operation #${operation.id}) failed: ${operation.error}`);
+        const taken = baseOf(file);
+        if (!taken) {
+            type = 'FULL'; // no loop: a FULL is always a base
+            continue;
+        }
+        ctx.save(taken.ids);
+        return taken.text;
     }
 }
 
 async function pickLatest(ctx, db) {
-    const inFamily = (f) => !db.family_guid || !f.family_guid || f.family_guid === db.family_guid;
     // Refresh file_status of the candidate bases first, so a FULL deleted by hand is not picked.
-    await refreshFileStatus(backups.all(db.id).filter((f) => inFamily(f) && (f.type === 'FULL' || f.type === 'DIFF')));
-    const files = backups.all(db.id).filter(inFamily);
+    await refreshFileStatus(filesOf(db).filter((f) => f.type === 'FULL' || f.type === 'DIFF'));
+    const files = filesOf(db);
     const lineage = forks.lineage(db.id);
     const base = newestBaseOnLineage(files, lineage);
     if (!base) throw new Error(`There is no FULL backup of ${db.name} on the backup share. Choose "A new FULL backup, taken now" instead.`);

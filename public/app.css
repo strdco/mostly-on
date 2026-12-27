@@ -483,19 +483,24 @@ fieldset.retention-days > legend { padding: 0; margin-block-end: 0.35rem; font-w
 .field label { font-weight: 600; font-size: 0.9rem; }
 .field .hint { font-size: 0.8rem; color: var(--muted); }
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.75rem; }
-/* Display name, host and a narrow port on one row; stacked on narrow screens. */
-.field-row.name-host-port { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 6rem; }
-@media (width < 36rem) { .field-row.name-host-port { grid-template-columns: 1fr; } }
+/* Host and a narrow port on one row, also on narrow screens. */
+.field-row.host-port { grid-template-columns: minmax(0, 1fr) 6rem; }
 .field-row.method-url { grid-template-columns: 8rem minmax(0, 1fr); }
 @media (width < 36rem) { .field-row.method-url { grid-template-columns: 1fr; } }
-details.more > summary { font-weight: 600; font-size: 0.9rem; padding-block: 0.25rem; }
-details.more > .stack { display: grid; gap: 0.75rem; margin-block-start: 0.5rem; }
+details.more > summary { font-weight: 600; font-size: 0.9rem; }
 .check { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: center; }
 /* A long label wraps beside its box, not under it. */
 .check > label { flex: 1 1 0; min-inline-size: 0; }
 .check .hint { flex-basis: 100%; padding-inline-start: 1.5rem; font-size: 0.8rem; color: var(--muted); }
 fieldset.choices { display: grid; gap: 0.35rem; margin: 0; padding: 0.5rem 0.75rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); }
 fieldset.plain { display: grid; gap: 0.75rem; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+fieldset.plain > legend { padding: 0; margin-block-end: 0.5rem; font-weight: 600; font-size: 0.9rem; }
+.source-choice { display: grid; gap: 0.35rem; }
+.source-choice[hidden] { display: none; }
+.source-choice > p { margin: 0; }
+.move-check { display: grid; gap: 0.5rem; }
+.move-check p, fieldset.choices > p { margin: 0; }
+.field[hidden], fieldset[hidden] { display: none; }
 fieldset.choices legend { font-weight: 600; font-size: 0.9rem; padding-inline: 0.25rem; }
 .status-text { min-block-size: 1.25rem; font-size: 0.9rem; }
 .small { font-size: 0.8rem; }
@@ -523,6 +528,7 @@ textarea.code {
     min-block-size: 6lh;
     max-block-size: 20lh;
 }
+input:disabled { background: var(--surface-2); color: var(--muted); cursor: not-allowed; }
 .error-text { color: var(--err); }
 .warn-text { color: var(--warn); }
 
@@ -561,6 +567,7 @@ textarea.code {
 .badge.err { background: var(--err-bg); color: var(--err); }
 .callout { padding: 0.6rem 0.8rem; border-radius: var(--radius); margin-block: 0.5rem; }
 .callout.warn { background: var(--warn-bg); color: var(--text); border-inline-start: 4px solid var(--warn); }
+.callout.ok { background: var(--ok-bg); color: var(--text); border-inline-start: 4px solid var(--ok); }
 .callout.err { background: var(--err-bg); color: var(--text); border-inline-start: 4px solid var(--err); }
 /* Advice, not a problem. */
 .callout.note { background: var(--surface-2); color: var(--text); border-inline-start: 4px solid var(--muted); }
@@ -620,7 +627,8 @@ table.data tbody:last-child tr:last-child > * { border-block-end: none; }
 table.data tr.group-head > th { background: var(--surface-2); font-size: 0.95rem; padding-block: 0.4rem; }
 .group-name { font-weight: 700; }
 table.data tr.group-more > td { padding-block: 0.3rem; }
-table.data td.num { text-align: end; font-variant-numeric: tabular-nums; }
+table.data thead th.num { text-align: end; }
+table.data td.num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Buttons in table rows are compact, so a row's actions fit on one line. They stay
    at least 28px tall (WCAG 2.5.8 asks for 24px targets). */
 table.data td button:not(.link, .disclosure) {
@@ -758,6 +766,34 @@ dialog.wide { inline-size: min(56rem, calc(100vw - 2rem)); }
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); overflow: hidden; overscroll-behavior: contain; }
 dialog h2 { margin-block-start: 0; }
+/* Its top edge stays put when its content changes height (a wizard's steps, tabs), so the
+   buttons and tabs near the top never move from under the pointer. */
+dialog.steady { margin-block-start: min(6rem, 8dvh); max-block-size: calc(100dvh - min(6rem, 8dvh) - 1rem); }
+dialog .stack { display: grid; gap: 0.75rem; }
+dialog .stack > p { margin: 0; }
+/* A wizard's steps (dom.js wizardDialog()): numbered, joined by a line; a done one gets a check
+   mark, and the current one is filled and bold, so neither rests on colour alone. */
+.wizard-steps { display: flex; gap: 0.5rem; margin: 0 0 1rem; padding: 0; list-style: none; counter-reset: step; font-size: 0.875rem; }
+.wizard-steps li { counter-increment: step; display: flex; align-items: center; gap: 0.4rem; color: var(--muted); }
+.wizard-steps li:not(:last-child) { flex: 1; }
+.wizard-steps li:not(:last-child)::after { content: ""; flex: 1; min-inline-size: 0.5rem; border-block-start: 1px solid var(--border); }
+.wizard-steps li::before {
+    content: counter(step);
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 1.6rem;
+    block-size: 1.6rem;
+    border: 1px solid var(--muted);
+    border-radius: 50%;
+    font-weight: 600;
+    font-size: 0.8rem;
+}
+.wizard-steps li.done::before { content: "✓"; content: "✓" / "Done:"; border-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
+.wizard-steps li[aria-current] { color: var(--text); font-weight: 600; }
+.wizard-steps li[aria-current]::before { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+@media (forced-colors: active) { .wizard-steps li[aria-current]::before { border-width: 3px; } }
+.code-block { margin: 0; padding: 0.5rem 0.6rem; border-radius: var(--radius); background: var(--surface-2); font: 0.85rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; user-select: all; }
 
 /* --- toasts ------------------------------------------------------------------ */
 .toasts {
@@ -866,6 +902,8 @@ time.datetime > span { white-space: nowrap; }
 .settings-form input[type="number"] { max-inline-size: 10rem; }
 a.button { display: inline-block; text-decoration: none; }
 a.button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+/* Has to be used now: the colour of the warning that says why. */
+a.button.attention { background: var(--warn); border-color: var(--warn); color: var(--accent-text); font-weight: 600; }
 ol.steps-list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: 0.4rem; }
 
 /* Tooltips (dom.js tooltip()): a manual popover, positioned by script. */
@@ -944,6 +982,19 @@ input.range { inline-size: 100%; margin: 0; accent-color: var(--accent); cursor:
 input.range:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .range-ends { display: flex; justify-content: space-between; gap: 1rem; }
 .range-block { display: grid; gap: 0.25rem; }
+
+/* A quieter show/hide, inside a panel or a dialog. */
+details.fold > summary { inline-size: fit-content; padding-block: 0.25rem; font-weight: 600; font-size: 0.9rem; }
+details.fold > summary > .muted { font-weight: 400; }
+details.fold > summary .more-label { color: var(--accent); }
+details.fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+details.fold > .stack { margin-block: 0.5rem 0.25rem; padding-inline-start: 1rem; border-inline-start: 2px solid var(--border); }
+/* The server page's facts: both lists line up, open or not. */
+.server-facts .kv { grid-template-columns: 11rem minmax(0, 1fr); }
+@media (width < 36rem) { .server-facts .kv { grid-template-columns: 6.5rem minmax(0, 1fr); } }
+.webhook-panel > .actions { margin-block-end: 0; }
+.server-facts > details { margin-block-start: 0.5rem; }
+.server-facts > details > .kv { margin-block-start: 0.3rem; }
 
 /* "Show more…" on the database page: history sections, collapsed by default. */
 details.more { margin-block-start: 1.5rem; border-block-start: 1px solid var(--border); padding-block-start: 0.75rem; }

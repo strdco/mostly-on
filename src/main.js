@@ -17,6 +17,7 @@ import { initPools, closeAll as closePools } from './sql/pool.js';
 import * as health from './engine/health.js';
 import * as discovery from './engine/discovery.js';
 import * as diskSpace from './engine/disk-space.js';
+import * as moves from './engine/ops/move.js';
 import * as autoManage from './engine/auto-manage.js';
 import * as scheduler from './engine/scheduler.js';
 import * as jobs from './engine/jobs.js';
@@ -94,6 +95,7 @@ if (!notifier.anyConfigured()) log.warn('No notification channel configured (PUS
 alerts.start();
 webhooks.start(); // calls a webhook when a server or the backup share has been unreachable for a while
 await jobs.start(); // after the notifier: a run a restart cut off may send its alert
+moves.rearm(); // after reconcile: moves that were waiting to switch over go on waiting
 testRestores.start(); // after reconcile: runs a restart cut off are marked interrupted, and their copies dropped later
 sqlUpdates.start(); // which SQL Server builds are the latest, once a day (best effort)
 

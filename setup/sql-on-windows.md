@@ -39,19 +39,19 @@ SQL Server writes its backups to the share as its **service account**, so that a
 
 ## 4. Register the server and run its setup script
 
-- [ ] In Mostly-On, on the **Servers** page, press **Register server**:
+- [ ] In Mostly-On, on the **Servers** page, press **Register server**. It connects first, then asks for the rest:
 
   | Field | Value |
   |---|---|
-  | Display name | A short name, such as `sql1`. It ends up in backup file names. |
-  | Host / Port | The machine's name or IP address, and the fixed port. With SQL Server Browser, enter the instance name under **More options** instead. |
+  | Host / Port | The machine's name or IP address, and the fixed port. With SQL Server Browser, enter the host as `host\INSTANCE` instead, without a port. |
   | SQL login / Password | `mostly_on` and its password. |
+  | Display name | A short name, such as `sql1`. It ends up in backup file names. |
   | Shared backup folder, as this SQL Server sees it | The share's path, `\\fileserver\sqlbackup` |
 
-  <img src="../docs/images/register-server-windows.png" width="624" alt="The Register server dialog, filled in: display name sql2, host winsql02, port 1433, SQL login mostly_on, and the shared backup folder \\fileserver\sqlbackup highlighted">
+  <img src="../docs/images/register-server-windows.png" width="624" alt="The second step of Register server, Name and folder: connected to SQL Server 2022 on Windows, the display name sql2, and the shared backup folder \\fileserver\sqlbackup highlighted">
 
-- [ ] Download the server's setup script. Mostly-On offers it right after you register the server, or later on the server's page, under **Setup**. It has the server's backup folder and login filled in.
+- [ ] Download the server's setup script. It is the last step of **Register server**, and later the **Setup** button at the top of the server's page. It has the server's backup folder and login filled in.
 - [ ] Run the script in SSMS as a sysadmin. Running it again is always safe.
-- [ ] Within a minute, the server's page shows **ready**.
+- [ ] Within a minute, the **Register server** window says that the server is ready. On the server's page, **Status** says **up-to-date**.
 
 Why the script, and what it allows: [The setup script](../README.md#the-setup-script-and-why-mostly-on-does-not-need-sysadmin).

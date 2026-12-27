@@ -9,10 +9,12 @@ import * as diskSpace from '../../engine/disk-space.js';
 import * as sqlUpdates from '../../engine/sql-updates.js';
 import { resetPool, testConnection, connectErrorText } from '../../sql/pool.js';
 import { certificateOf, forgetCertificate } from '../../sql/certificate.js';
+import { hostOf } from '../../sql/inspect.js';
 import { setupScriptFor } from '../../sql/setup-script.js';
 import { slotStatus } from '../../sql/slots.js';
 import { runPass } from '../../engine/auto-manage.js';
 import { log } from '../../log.js';
+import { MIN_MAJOR, isSupported, majorOf, versionName } from '../../sqlversion.js';
 import { serverRemoved } from '../../engine/test-restores.js';
 
 const ROLE_WORDS = { primary: ['primary copy', 'primary copies'], secondary: ['secondary copy', 'secondary copies'], diverged: ['out-of-sync copy', 'out-of-sync copies'] };
@@ -256,7 +258,9 @@ export function serverRoutes(router, { cfg }) {
         return withHealth(serversRepo.get(id));
     });
 
-    // Try a connection with the given settings without saving anything.
+    // Try a connection with the given settings without saving anything. A new server needs only its
+    // connection settings here: its name and backup folder are chosen after this (what the answer
+    // says about the server helps to fill them in).
     router.post('/api/servers/test-connection', async (ctx) => {
         const body = ctx.body || {};
         let v;
@@ -268,11 +272,20 @@ export function serverRoutes(router, { cfg }) {
             requirePasswordForNewConnection(mustGet(id), edit);
             v = { ...serversRepo.getWithSecret(id, cfg.secretKeyBytes), ...edit };
         } else {
-            v = serversRepo.validate(body);
+            v = serversRepo.validateConnection(body);
         }
         try {
             const r = await testConnection(v);
-            return { ok: true, productVersion: r.product_version };
+            const major = majorOf(r.product_version);
+            return {
+                ok: true,
+                productVersion: r.product_version,
+                versionName: versionName(major),
+                edition: r.edition,
+                host: hostOf(r),
+                defaultBackupPath: r.default_backup_path,
+                problem: isSupported(major) ? null : `${versionName(major)} (${r.product_version}) is not supported; Mostly-On needs ${versionName(MIN_MAJOR)} or newer.`,
+            };
         } catch (err) {
             return { ok: false, error: connectErrorText(v, err) };
         }

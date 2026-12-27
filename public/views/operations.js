@@ -5,6 +5,8 @@ import { h, dataTable, badge, timeTag, formDialog, field, toast } from '../dom.j
 import { post } from '../api.js';
 
 export const STATUS_KIND = { succeeded: 'ok', running: '', queued: '', failed: 'err', interrupted: 'err', resolved: 'warn', stopped: '' };
+/** Its status as a chip. A move a person cancelled is stored as resolved. */
+export const statusBadge = (op) => ((op.cancelled || op.ctx?.cancelled) && op.status === 'resolved' ? badge('cancelled') : badge(op.status, STATUS_KIND[op.status]));
 const STEP_KIND = { done: 'ok', skipped: 'ok', running: '', pending: '', failed: 'err', interrupted: 'err', stopped: '' };
 
 /** Who did it: a user, or Mostly-On itself (schedules, log shipping, automatic management). */
@@ -17,6 +19,7 @@ export const actorText = (actor) => actor ?? h('span.muted', 'Mostly-On');
 export function opTitle(op, { links = true } = {}) {
     if (op.type === 'backup') return `${op.params.type} backup${op.params.trigger ? ` (${op.params.trigger})` : ''}`;
     if (op.type === 'seed') return `Add secondary${op.params.overwrite ? ' (replacing an existing copy)' : ''}`;
+    if (op.type === 'move_database') return `Move from ${op.params.fromServerName} to ${op.params.toServerName}`;
     if (op.type === 'pitr_copy') return ['Restore a copy as it was at ', timeTag(op.params.at), ` (${op.params.newName})`];
     if (op.type === 'pitr_rollback') return ['Roll back to ', timeTag(op.params.at)];
     if (op.type === 'job') {
@@ -95,7 +98,7 @@ export function operationsTable(rows, caption = 'Operations', limit = 0) {
             { label: '#', header: true, cell: (o) => `#${o.id}` },
             { label: 'Operation', cell: (o) => opTitle(o) },
             { label: 'Database', cell: (o) => (o.database_id ? h('a', { href: `#/databases/${o.database_id}` }, o.database_name || `#${o.database_id}`) : '–') },
-            { label: 'Status', cell: (o) => badge(o.status, STATUS_KIND[o.status]) },
+            { label: 'Status', cell: (o) => statusBadge(o) },
             {
                 label: 'Steps',
                 cell: (o) => (o.error ? h(o.status === 'stopped' ? 'span.muted' : 'span.error-text', o.error) : o.current_step ? `Running: ${o.current_step}` : `${o.steps.length} step(s)`),

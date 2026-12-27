@@ -55,7 +55,7 @@ export function certificateChip(s) {
 }
 
 // Each part of a server's encryption, in words: for the tooltips.
-const notEncryptedHelp = (s) => `What Mostly-On and ${s.name} send each other, the login's password included, can be read on the network. To encrypt it, edit the server and tick Encrypt connection (More options).`;
+const notEncryptedHelp = (s) => `What Mostly-On and ${s.name} send each other, the login's password included, can be read on the network. To encrypt it, edit the server and tick Encrypt connection (Connection).`;
 const encryptedHelp = (s) =>
     s.trust_server_cert ? 'Mostly-On is set to trust the server’s certificate as it is, without checking who issued it or which name is on it.' : 'Mostly-On checks the server’s certificate each time it connects.';
 const selfSignedHelp = (c) =>

@@ -116,6 +116,18 @@ export function validate(input, { partial = false } = {}) {
     return out;
 }
 
+/**
+ * Validates only what it takes to connect (host, port or instance, login, encryption): the first
+ * step of registering a server, before it has a name or a backup folder.
+ */
+export function validateConnection(input) {
+    const v = validate(Object.fromEntries(Object.keys(CONNECTION_SETTINGS).concat('password').map((k) => [k, input[k]])), { partial: true });
+    for (const [k, label] of [['host', 'host'], ['username', 'SQL login'], ['password', 'password']]) {
+        if (v[k] === undefined) throw Object.assign(new Error(`${label} is required`), { status: 400 });
+    }
+    return { port: 1433, ...v };
+}
+
 // Where, and how safely, a password is sent. Labels are for messages.
 const CONNECTION_SETTINGS = {
     host: 'host',

@@ -13,7 +13,7 @@ import { nowIso } from '../store/db.js';
 import { sqlErrorText } from '../sql/pool.js';
 
 /** Operation types whose failure is copied to the SQL Server error log (not backups). */
-const ERROR_LOG_TYPES = new Set(['seed', 'reseed', 'planned_failover', 'forced_failover', 'switchover_all', 'pitr_copy', 'pitr_rollback']);
+const ERROR_LOG_TYPES = new Set(['seed', 'reseed', 'planned_failover', 'forced_failover', 'switchover_all', 'move_database', 'pitr_copy', 'pitr_rollback']);
 
 function emit(op) {
     publish('operation.updated', {

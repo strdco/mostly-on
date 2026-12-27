@@ -1,10 +1,11 @@
 import { h, clear, dataTable, badge, tipBadge, formDialog, field, toast, ago, tooltip, timeTag, formatBytes } from '../dom.js';
 import { get, post, put, del } from '../api.js';
-import { stateText, stateBadge, chainBadge, patchBadge, databaseLink } from './overview.js';
+import { stateText, stateBadge, chainBadge, patchBadge, databaseLink, sizeLimitChip } from './overview.js';
 import { encryptionChip, encryptionCell } from './certificate.js';
-import { spaceLevel, spaceText, spaceShort, dbSize, SPACE_RULE } from './space.js';
+import { spaceLevel, spaceShort, fullSoon, dbSize, SPACE_RULE, VOLUME_RULE } from './space.js';
 import { historyPanel } from './activity.js';
 import { webhookPanel } from './webhook.js';
+import { registerServerDialog, editServerDialog } from './server-forms.js';
 
 /** host:port, or host\INSTANCE for a named instance. */
 export function serverAddress(s) {
@@ -56,7 +57,7 @@ function platformTag(host) {
     return p ? tipBadge(p.short, '', p.long) : '–';
 }
 
-const RUN_SETUP = "Download this server's setup script (on its page, under Setup) and have a sysadmin run it. Running it again is always safe.";
+const RUN_SETUP = "Download this server's setup script (the Setup button at the top of its page) and have a sysadmin run it. Running it again is always safe.";
 
 /** The setup state as a chip whose tooltip says why and what to do. */
 export function setupBadge(setup) {
@@ -72,11 +73,11 @@ export function setupBadge(setup) {
 }
 
 /** SHARE_ACCESS=sql: whether this SQL Server reaches the shared backup folder (its last health check). */
-function shareAccessBadge(hh) {
+function shareAccessBadge(s, hh) {
     if (!hh?.ok) return badge('unknown while the server is unreachable');
     if (!hh.share) return badge(hh.setup?.ready ? 'not checked yet' : 'unknown until the setup script is run');
     if (hh.share.reachable === null) return badge(`not checked: ${hh.share.error}`, 'warn');
-    if (hh.share.reachable) return badge(`reachable (${hh.share.root})`, 'ok');
+    if (hh.share.reachable) return badge(sameFolder(hh.share.root ?? '', s.sql_backup_root) ? 'reachable' : `reachable (${hh.share.root})`, 'ok');
     // An empty folder where the share should be: an unmounted share, most likely.
     if (hh.share.missing) return badge(`not mounted? ${hh.share.missing} not found in ${hh.share.root}`, 'err');
     return badge(`not reachable (${hh.share.root})`, 'err');
@@ -86,120 +87,6 @@ export function healthBadge(s) {
     if (!s.enabled) return badge('disabled');
     if (!s.health) return badge('unknown');
     return s.health.ok ? badge('reachable', 'ok') : badge('unreachable', 'err');
-}
-
-const NAME_CHARS = /[^A-Za-z0-9_.-]/g;
-
-function serverFields(s = {}, { backupRoot = '/backup', maxParallel = 2, shareAccess = 'filesystem' } = {}) {
-    const isEdit = !!s.id;
-    // The name ends up in backup file names, so only the characters that are safe there are accepted;
-    // spaces become dashes as you type.
-    const name = h('input', { type: 'text', name: 'name', required: true, maxlength: 64, pattern: '[A-Za-z0-9_.\\-]{1,64}', value: s.name || '', spellcheck: 'false', autocapitalize: 'none' });
-    name.addEventListener('input', () => {
-        const clean = name.value.replace(/\s/g, '-').replace(NAME_CHARS, '');
-        if (clean !== name.value) name.value = clean;
-    });
-    return [
-        h(
-            'div.field-row.name-host-port',
-            field('Display name', name),
-            field('Host', h('input', { type: 'text', name: 'host', required: true, value: s.host || '', spellcheck: 'false', autocapitalize: 'none' })),
-            field('Port', h('input', { type: 'number', name: 'port', min: 1, max: 65535, value: s.port || 1433, inputmode: 'numeric' })),
-        ),
-        h(
-            'div.field-row',
-            field(
-                'SQL login',
-                h('input', { type: 'text', name: 'username', required: true, value: s.username || '', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none' }),
-                'Use a new, unprivileged login.',
-            ),
-            field(
-                'Password',
-                h('input', { type: 'password', name: 'password', required: !isEdit, autocomplete: 'new-password' }),
-                isEdit ? 'Leave empty to keep the current password. Changing the host, port, instance, login or encryption settings needs it again.' : null,
-            ),
-        ),
-        field(
-            'Shared backup folder, as this SQL Server sees it',
-            h('input', { type: 'text', name: 'sql_backup_root', required: true, value: s.sql_backup_root || '/var/opt/mssql/backup', spellcheck: 'false', autocapitalize: 'none' }),
-            [
-                'The folder all servers back up to, as a path on this server: for example /var/opt/mssql/backup, D:\\Backup or \\\\fileserver\\backup.',
-                // Known once a health check has read it (not yet while registering). Only a suggestion: never filled in.
-                s.default_backup_path
-                    ? [' This server’s own default backup folder is ', h('span.mono', s.default_backup_path), '. Use only if this is the correct shared folder.']
-                    : null,
-                isEdit ? ' If you change it, run this server’s setup script again.' : null,
-            ],
-        ),
-        h(
-            'details.more',
-            h('summary', 'More options'),
-            h(
-                'div.stack',
-                field(
-                    'Instance name (optional)',
-                    h('input', { type: 'text', name: 'instance_name', value: s.instance_name || '', placeholder: 'e.g. SQLEXPRESS', maxlength: 16, spellcheck: 'false', autocapitalize: 'none' }),
-                    'For a named instance. Mostly-On then finds its port through the SQL Server Browser service (UDP 1434), and the port above is ignored. Leave empty to connect to the port directly.',
-                ),
-                // SHARE_ACCESS=sql: Mostly-On reaches the share through SQL Server and has no path of its own.
-                shareAccess === 'sql'
-                    ? null
-                    : field(
-                    'Shared backup folder, as Mostly-On sees it (optional)',
-                    h('input', { type: 'text', name: 'controller_backup_root', value: s.controller_backup_root || '', placeholder: backupRoot, spellcheck: 'false', autocapitalize: 'none' }),
-                    `Leave empty to use ${backupRoot}. Only needed if this server’s share is mounted somewhere else in the Mostly-On container.`,
-                ),
-                field(
-                    'Folder for undo files of read-only copies (optional)',
-                    h('input', { type: 'text', name: 'standby_root', value: s.standby_root || '', placeholder: s.default_data_path || '(the server’s data folder)', spellcheck: 'false', autocapitalize: 'none' }),
-                    'A path on this SQL Server. Only used by readable (STANDBY) secondaries.' + (isEdit ? ' If you change it, run this server’s setup script again.' : ''),
-                ),
-                field(
-                    'Max concurrent backups and restores (optional)',
-                    h('input', { type: 'number', name: 'max_parallel', min: 1, max: 10, step: 1, inputmode: 'numeric', value: s.max_parallel ?? '', placeholder: `${maxParallel} (default)` }),
-                    `Leave empty to use the default (${maxParallel}, Settings). More wait their turn, in order. Health checks do not count, and failovers and rollbacks never wait.`,
-                ),
-                field('Encrypt connection', h('input', { type: 'checkbox', name: 'encrypt', checked: isEdit ? s.encrypt : true })),
-                field(
-                    'Trust server certificate',
-                    h('input', { type: 'checkbox', name: 'trust_server_cert', checked: isEdit ? s.trust_server_cert : true }),
-                    'Needed for SQL Server’s default self-signed certificate.',
-                ),
-            ),
-        ),
-        isEdit
-            ? field('Enabled', h('input', { type: 'checkbox', name: 'enabled', checked: !!s.enabled }), 'Untick to pause all work on this server, for maintenance, without removing it.')
-            : null,
-    ];
-}
-
-function toPayload(v, isEdit) {
-    const out = { ...v, port: Number(v.port) };
-    if (!isEdit) out.enabled = true;
-    return out;
-}
-
-/**
- * Register: connects first, so a typo in the host, port, login or password shows
- * in the dialog, with what to check, before anything is saved.
- */
-async function register(v, { signal }) {
-    const payload = toPayload(v, false);
-    const test = await post('/api/servers/test-connection', payload);
-    if (!test.ok) throw new Error(test.error);
-    signal.throwIfAborted(); // closed while connecting: register nothing
-    return post('/api/servers', payload);
-}
-
-export async function editServerDialog(s) {
-    const info = await get('/api/info').catch(() => ({}));
-    return formDialog({
-        title: s ? `Edit server ${s.name}` : 'Register server',
-        fields: serverFields(s || {}, info),
-        submitLabel: s ? 'Save' : 'Register',
-        busyText: s ? null : (v) => `Connecting to ${v.host}…`,
-        onSubmit: s ? (v) => put(`/api/servers/${s.id}`, toPayload(v, true)) : register,
-    });
 }
 
 export function serversView() {
@@ -252,11 +139,12 @@ export function serversView() {
                         {
                             type: 'button',
                             onclick: async () => {
-                                const s = await editServerDialog(null);
-                                if (s) {
-                                    location.hash = `#/servers/${s.id}`;
-                                    await afterRegister(s);
-                                }
+                                let r;
+                                do {
+                                    r = await registerServerDialog(await get('/api/servers').catch(() => []));
+                                    if (r) load().catch(() => {});
+                                } while (r?.another);
+                                if (r) location.hash = `#/servers/${r.server.id}`;
                             },
                         },
                         'Register server',
@@ -274,47 +162,6 @@ export function serversView() {
     };
 }
 
-function downloadSetupScript(id) {
-    const a = h('a', { href: `/api/servers/${id}/setup-script`, download: '' });
-    document.body.append(a);
-    a.click();
-    a.remove();
-}
-
-/**
- * Right after "Register": the server is not usable until its setup script has
- * run, so say so and offer the script. Skipped when it is already set up.
- */
-async function afterRegister(s) {
-    const hh = s.health;
-    if (hh?.ok && hh.setup?.ready) {
-        toast(`Server ${s.name} is registered and ready`, 'ok');
-        return;
-    }
-    const steps = [];
-    // Rare: the Register dialog connected a moment ago.
-    if (hh && !hh.ok) steps.push(h('li', 'Make sure Mostly-On can connect. It could not: ', h('span.mono', String(hh.error).replace(/\.$/, '')), '.'));
-    steps.push(
-        h('li', 'Download the setup script. It already has this server’s backup folder and the login ', h('strong', s.username), ' filled in.'),
-        h('li', 'Run it on ', h('strong', s.name), ' as a sysadmin, in SSMS, Azure Data Studio or sqlcmd. Running it again later is always safe.'),
-        h('li', 'Come back to this page. Within a minute it shows ', h('strong', 'ready'), ' (or press Check now).'),
-    );
-    await formDialog({
-        title: `One more step for ${s.name}`,
-        fields: [
-            hh?.ok
-                ? h('p', `${s.name} is registered, and Mostly-On connected as `, h('strong', s.username), '. Before it can back up or restore there, the setup script has to run once.')
-                : h('p', `${s.name} is registered, but Mostly-On cannot back up or restore there until its setup script has been run.`),
-            h('p', 'The login needs no permissions of its own: the script grants the few Mostly-On needs, and installs signed procedures in master so it can do its job without sysadmin.'),
-            h('ol.steps-list', steps),
-        ],
-        submitLabel: 'Download setup script',
-        cancelLabel: 'Later',
-        onSubmit: () => downloadSetupScript(s.id),
-    });
-}
-
-/** "Switch over all databases on this server to another one", shown with the per-database plan. */
 /**
  * "Fail over databases…", always shown so it can be found. Greyed out (reason
  * in a tooltip) when the server is the primary of no log-shipped database,
@@ -377,7 +224,7 @@ async function switchoverDialog(s, targets) {
                     ? h(
                           'div.callout.warn',
                           h('strong', `${staying.length} database${staying.length === 1 ? ' stays' : 's stay'} on ${s.name}`),
-                          ` and ${staying.length === 1 ? 'is' : 'are'} unavailable while ${s.name} is down. To move ${staying.length === 1 ? 'it' : 'them'} too, run this again with another server, or fail over from the database's own page.`,
+                          ` and will be unavailable if ${s.name} is down. To move ${staying.length === 1 ? 'it' : 'them'} too, run this again with another server, or fail over from the database's own page.`,
                           h('ul', staying.map((d) => h('li', `${d.name}: ${d.problem}`))),
                       )
                     : null,
@@ -425,46 +272,85 @@ function removeButton(s) {
 /** master, model or msdb (by the id the server reports). */
 const isSystem = (d) => d?.databaseId != null && [1, 3, 4].includes(d.databaseId);
 
-/**
- * Every user database on the server, managed or not, by name. Managed ones
- * (roles) link to their page and show their role; the rest say "unmanaged".
- * State, recovery model and access come from the server's last health check.
- */
 const SPACE_WORDS = { ok: 'enough', warn: 'low', err: 'very low' };
 
 /** Free space as a badge: green, amber or red against the limits (public/views/space.js). */
-function spaceBadge(v, text = spaceShort(v)) {
+function spaceBadge(v, rule = SPACE_RULE) {
     const level = spaceLevel(v);
-    return tipBadge(text, level ?? '', `Free space is ${SPACE_WORDS[level] ?? 'unknown'}. ${SPACE_RULE}`);
+    const text = `${spaceShort(v)}${fullSoon(v)}`;
+    return tipBadge(text, level ?? '', `${v.daysLeft == null ? `Free space is ${SPACE_WORDS[level] ?? 'unknown'}` : `This volume is${fullSoon(v).slice(1)} at the rate it has grown lately`}. ${rule}`);
 }
 
-/** Free space where the server keeps database files: one row per volume (on Linux, per folder). */
-function diskSpaceSection(hh) {
-    if (!hh?.ok) return h('p.muted', 'Not available while the server is unreachable.');
-    if (!hh.volumes) return h('p.muted', 'Mostly-On cannot read free disk space on this server yet. It needs the VIEW SERVER STATE permission, which the setup script grants.');
+/** Whether the shared backup folder has room, or why that is unknown: for its row in the Disk space table. */
+function shareBadge(s, hh, shareAccess) {
+    if (shareAccess === 'sql') return shareAccessBadge(s, hh);
+    const v = s.share;
+    if (!v) return badge('not checked yet');
+    if (v.reachable === false && v.missing) {
+        // An empty folder where the share should be: its free space would be that of another disk.
+        return tipBadge('not mounted?', 'err', `Mostly-On sees the folder ${v.path}, but not ${v.missing} in it, where it has written backups. The share is probably not mounted.`);
+    }
+    if (!v.total) return tipBadge('unknown', 'warn', `Mostly-On cannot read the free space of ${v.path}${v.error ? `: ${v.error}` : '.'}`);
+    return spaceBadge(v);
+}
+
+/**
+ * Free space where this server's backups go, and where it keeps database files: one row for the
+ * shared backup folder, then one per volume (on Linux, per folder).
+ */
+function diskSpaceSection(s, hh, shareAccess) {
     const names = (list) => (list.length > 6 ? `${list.slice(0, 6).join(', ')}, and ${list.length - 6} more` : list.join(', '));
-    return dataTable({
-        caption: 'Disk space',
-        rows: hh.volumes,
-        empty: 'No database files found.',
-        rowClass: (v) => ({ warn: 'row-warn', err: 'row-err' })[spaceLevel(v)] ?? null,
-        columns: [
-            { label: 'Volume', header: true, cell: (v) => h('span.mono', v.mount) },
-            { label: 'Size', num: true, cell: (v) => formatBytes(v.total) },
-            { label: 'Free', cell: (v) => spaceBadge(v) },
-            { label: 'Databases', cell: (v) => names(v.databases) },
-        ],
-    });
+    const share = shareAccess === 'sql' ? null : s.share;
+    const rows = [
+        { mount: s.sql_backup_root, total: share?.total ?? null, free: share?.free ?? null, backups: true },
+        ...((hh?.ok && hh.volumes) || []),
+    ];
+    const missing = !hh?.ok
+        ? 'The volumes with database files are not available while the server is unreachable.'
+        : !hh.volumes
+          ? 'Mostly-On cannot read the free space of the volumes with database files yet. It needs the VIEW SERVER STATE permission, which the setup script grants.'
+          : null;
+    return [
+        dataTable({
+            caption: 'Disk space',
+            rows,
+            rowClass: (v) => ({ warn: 'row-warn', err: 'row-err' })[spaceLevel(v)] ?? null,
+            columns: [
+                { label: 'Folder or volume', header: true, cell: (v) => h('span.mono', v.mount) },
+                { label: 'Used for', cell: (v) => (v.backups ? 'Backups: the shared backup folder, as this server sees it' : `Databases: ${names(v.databases)}`) },
+                { label: 'Size', num: true, cell: (v) => (v.total ? formatBytes(v.total) : '') },
+                { label: 'Free', cell: (v) => (v.backups ? shareBadge(s, hh, shareAccess) : spaceBadge(v, VOLUME_RULE)) },
+            ],
+        }),
+        missing ? h('p.small.muted', missing) : null,
+    ];
 }
 
-function serverDatabasesTable(roles, hh) {
+/** SQL Server lets only some people into the database (user_access_desc): rare, so shown only then. */
+function accessBadge(d) {
+    if (!d?.userAccess || d.userAccess === 'MULTI_USER') return null;
+    return d.userAccess === 'SINGLE_USER'
+        ? tipBadge('single user', 'warn', 'Only one connection at a time can use this database (SINGLE_USER). To let everyone in again, run ALTER DATABASE … SET MULTI_USER.')
+        : tipBadge('restricted', 'warn', 'Only administrators and database owners can use this database (RESTRICTED_USER). To let everyone in again, run ALTER DATABASE … SET MULTI_USER.');
+}
+
+/** A managed copy that is missing, out of sync or no longer kept up to date, or any database close to its size limit. */
+const needsAttention = (x, hh) => !!x.live?.sizeLimit || !!x.role && ((hh?.ok && !x.live) || x.role.role === 'diverged' || (x.role.role === 'secondary' && ['broken', 'needs_reseed'].includes(x.role.chain_state)));
+
+/**
+ * Every user database on the server, managed or not, by name: the first 25, with a
+ * toggle for the rest, so ones that need attention come first. Managed ones
+ * (roles) link to their page and show their role; the rest say "unmanaged".
+ * State and recovery model come from the server's last health check.
+ */
+function serverDatabasesTable(roles, hh, serverName) {
     const key = (name) => name.toLowerCase(); // SQL Server names ignore case by default
     const live = new Map((hh?.ok ? hh.databases : []).map((d) => [key(d.name), d]));
     const rows = roles.map((r) => ({ name: r.database_name, role: r, live: live.get(key(r.database_name)) ?? null }));
     const managed = new Set(rows.map((x) => key(x.name)));
     for (const d of live.values()) if (!managed.has(key(d.name))) rows.push({ name: d.name, role: null, live: d });
     // System databases (master, model, msdb) after the others.
-    rows.sort((a, b) => Number(isSystem(a.live)) - Number(isSystem(b.live)) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    rows.sort((a, b) => Number(needsAttention(b, hh)) - Number(needsAttention(a, hh)) || Number(isSystem(a.live)) - Number(isSystem(b.live)) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 
     // A primary is only a primary while it ships to a secondary; without one it is backed up only.
     const roleText = (r) =>
@@ -491,6 +377,7 @@ function serverDatabasesTable(roles, hh) {
     return dataTable({
         caption: 'Databases on this server',
         rows,
+        limit: 25,
         empty: hh?.ok ? 'No databases on this server.' : 'Not available while the server is unreachable.',
         columns: [
             {
@@ -500,10 +387,9 @@ function serverDatabasesTable(roles, hh) {
             },
             { label: 'Role', cell: (x) => roleBadge(x.role) },
             { label: 'Shipping', cell: (x) => shippingCell(x.role) },
-            { label: 'State', cell: stateCell },
+            { label: 'State', cell: (x) => [stateCell(x), ' ', accessBadge(x.live)] },
             { label: 'Recovery model', cell: (x) => x.live?.recoveryModel ?? '' },
-            { label: 'Access', cell: (x) => x.live?.userAccess ?? '' },
-            { label: 'Data size', num: true, cell: (x) => dbSize(x.live?.dataBytes) },
+            { label: 'Data size', num: true, cell: (x) => [sizeLimitChip(x.live, serverName), ' ', dbSize(x.live?.dataBytes)] },
             { label: 'Log size', num: true, cell: (x) => dbSize(x.live?.logBytes) },
         ],
     });
@@ -529,7 +415,7 @@ function defaultBackupPathCell(s) {
         h('span.mono', s.default_backup_path),
         sameFolder(s.default_backup_path, s.sql_backup_root)
             ? null
-            : h('div.small.muted', 'SQL Server’s own default, for backups taken outside Mostly-On (in SSMS, for example). Mostly-On always uses the backup path above.'),
+            : h('div.small.muted', 'SQL Server’s own default, for backups taken outside Mostly-On (in SSMS, for example). Mostly-On always uses the shared backup folder (Disk space, below).'),
     ];
 }
 
@@ -635,9 +521,63 @@ function autoManageSection(s, servers, dropAfter, reload) {
     );
 }
 
+/** Downloads the setup script. In the colour of the warning below it while the script has to be run. */
+function setupButton(s) {
+    const setup = s.health?.setup;
+    const link = h(setup && !setup.ready ? 'a.button.attention' : 'a.button', { href: `/api/servers/${s.id}/setup-script`, download: '' }, 'Setup');
+    return [link, tooltip(link, "Downloads this server's setup script, for a sysadmin to run on it. Running it again is always safe.").tip];
+}
+
+/** What the server is, at a glance; the rest (paths, limits) behind "Show more…". more: { open }, kept across re-renders. */
+function factsPanel(s, info, more) {
+    const hh = s.health;
+    const label = h('span.more-label', more.open ? 'Show less' : 'Show more…');
+    const seen = s.last_seen_at ? h('span.muted', ` ${hh?.ok ? 'checked' : 'last seen'} ${ago(s.last_seen_at)}`) : null;
+    return h(
+        'section.panel.server-facts',
+        h(
+            'dl.kv',
+            h('dt', 'Status'), h('dd', healthBadge(s), hh?.setup ? [' ', setupBadge(hh.setup)] : null, seen),
+            h('dt', 'Address'), h('dd.mono', serverAddress(s)),
+            h('dt', 'Version'), h('dd', s.product_version ? [`${hh?.info?.versionName || ''} (${s.product_version}) `, patchBadge(s)] : '–'),
+            h('dt', 'Edition'), h('dd', s.edition || '–'),
+            h('dt', 'Platform'), h('dd', platformOf(hh?.info?.host)?.long ?? '–'),
+            h('dt', 'Encryption'), h('dd', encryptionCell(s)),
+        ),
+        h(
+            'details.fold',
+            {
+                open: more.open,
+                ontoggle: (e) => {
+                    more.open = e.target.open;
+                    label.textContent = more.open ? 'Show less' : 'Show more…';
+                },
+            },
+            h('summary', label, h('span.small.muted', ' Login, limits and default folders')),
+            h(
+                'dl.kv',
+                h('dt', 'SQL login'), h('dd', h('span.mono', s.username)),
+                h('dt', 'Backups and restores'),
+                h('dd', s.work ? `At most ${s.work.limit} at a time${s.max_parallel == null ? ' (default)' : ''}: ${s.work.running} running now${s.work.waiting ? `, ${s.work.waiting} waiting` : ''}` : '–'),
+                h('dt', 'Default data folder'), h('dd.mono', s.default_data_path || '–'),
+                h('dt', 'Default log folder'), h('dd.mono', s.default_log_path || '–'),
+                h('dt', 'Default backup folder'), h('dd', defaultBackupPathCell(s)),
+                // SHARE_ACCESS=sql: Mostly-On has no path of its own to the shared backup folder.
+                info.shareAccess === 'sql'
+                    ? null
+                    : [
+                          h('dt', 'Shared backup folder, in Mostly-On'),
+                          h('dd', h('span.mono', s.controller_backup_root || (info.backupRoot ?? 'BACKUP_ROOT')), s.controller_backup_root ? null : ' (default)'),
+                      ],
+            ),
+        ),
+    );
+}
+
 export function serverDetailView(id) {
     let root;
     let timer;
+    const more = { open: false }; // "Show more…" stays as the user left it across live re-renders
     // Made once: it keeps its "Show" choice and the pages it loaded across re-renders, and follows live updates itself.
     const history = historyPanel({ view: { serverId: id }, pageSize: 20 });
     let serverName = `server #${id}`;
@@ -685,58 +625,21 @@ export function serverDetailView(id) {
                 h('button', { type: 'button', onclick: async () => { await post(`/api/servers/${id}/check`); load(); } }, 'Check now'),
                 failoverButton(s, targets, primaries.length),
                 h('button', { type: 'button', onclick: async () => { if (await editServerDialog(s)) load(); } }, 'Edit'),
+                ...setupButton(s),
                 removeButton(s),
             ),
             hh && !hh.ok ? h('div.callout.err', `Unreachable: ${hh.error}`) : null,
             ...(hh?.warnings || []).map((w) => h('div.callout.warn', w)),
-            h(
-                'section.panel',
-                h(
-                    'dl.kv',
-                    h('dt', 'Status'), h('dd', healthBadge(s)),
-                    h('dt', 'Address'), h('dd.mono', serverAddress(s)),
-                    h('dt', 'Encryption'), h('dd', encryptionCell(s)),
-                    h('dt', 'Version'), h('dd', s.product_version ? `${hh?.info?.versionName || ''} (${s.product_version})` : '–'),
-                    h('dt', 'Platform'), h('dd', platformOf(hh?.info?.host)?.long ?? '–'),
-                    h('dt', 'Edition'), h('dd', s.edition || '–'),
-                    h('dt', 'Backup path (SQL Server)'), h('dd.mono', s.sql_backup_root),
-                    h('dt', info.shareAccess === 'sql' ? 'Shared backup folder' : 'Backup path (Mostly-On)'),
-                    info.shareAccess === 'sql'
-                        ? h('dd', shareAccessBadge(hh))
-                        : h(
-                              'dd',
-                              h('span.mono', s.controller_backup_root || `${info.backupRoot ?? 'BACKUP_ROOT'} (default)`),
-                              s.share?.total ? [' ', spaceBadge(s.share, spaceText(s.share))] : null,
-                          ),
-                    h('dt', 'Default data path'), h('dd.mono', s.default_data_path || '–'),
-                    h('dt', 'Default log path'), h('dd.mono', s.default_log_path || '–'),
-                    h('dt', 'Default backup path'), h('dd', defaultBackupPathCell(s)),
-                    h('dt', 'Last seen'), h('dd', ago(s.last_seen_at)),
-                    h('dt', 'Max concurrent operations'),
-                    h('dd', s.work ? `${s.work.limit}${s.max_parallel == null ? ' (default)' : ''}: ${s.work.running} running now${s.work.waiting ? `, ${s.work.waiting} waiting` : ''}` : '–'),
-                ),
-            ),
+            factsPanel(s, info, more),
+            h('h2', 'Disk space'),
+            ...diskSpaceSection(s, hh, info.shareAccess),
+            h('h2', 'Databases on this server'),
+            serverDatabasesTable(roles, hh, s.name),
+            hh && !hh.ok && roles.length ? h('p.muted', 'The server is unreachable, so only the databases Mostly-On manages are listed.') : null,
             h('h2', 'Automatic management'),
             autoManageSection(s, servers, dropAfter, () => load().catch(() => {})),
-            h('h2', 'Setup'),
-            h(
-                'section.panel',
-                h(
-                    'p',
-                    h('span.muted', 'Backups, restores and failovers run through signed helper procedures in master.'),
-                    ' ',
-                    setupBadge(hh?.setup),
-                ),
-                hh?.setup?.login ? h('p.muted', `Mostly-On uses an unprivileged service login. The configured login is "${hh.setup.login}".`) : null,
-                h('p', h(hh?.setup?.ready ? 'a.button' : 'a.button.primary', { href: `/api/servers/${id}/setup-script`, download: '' }, 'Download setup script')),
-            ),
             h('h2', 'Webhook when unreachable'),
             h('section.panel', webhook.el),
-            h('h2', 'Disk space'),
-            diskSpaceSection(hh),
-            h('h2', 'Databases on this server'),
-            serverDatabasesTable(roles, hh),
-            hh && !hh.ok ? h('p.muted', 'The server is unreachable, so only the databases Mostly-On manages are listed.') : null,
             h('h2', 'Activity'),
             history.el,
         ].filter((x) => x !== null));
