@@ -1,5 +1,5 @@
 // The setup script (sql/mostly-on-helpers.sql) with one server's values filled
-// in, for the Servers page's "Download setup script". The template uses sqlcmd
+// in, for the Setup button on the server's page. The template uses sqlcmd
 // variables, $(Name); every one of them sits inside an N'...' literal, so values
 // only need their single quotes doubled.
 import fs from 'node:fs';

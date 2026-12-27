@@ -65,7 +65,7 @@ export async function checkServer(serverId) {
             warnings.push(`${info.versionName} (${info.productVersion}) is not supported; Mostly-On needs ${versionName(MIN_MAJOR)} or newer.`);
         }
         if (!setup.ready) {
-            warnings.push(`Mostly-On cannot back up or restore here yet: ${setup.problems.join(' ')} Download the setup script below and run it on this server as a sysadmin.`);
+            warnings.push(`Mostly-On cannot back up or restore here yet: ${setup.problems.join(' ')} Download the setup script (the Setup button above) and run it on this server as a sysadmin.`);
         }
         // Free space where the database files are. A login without VIEW SERVER STATE yet (before the
         // setup script) cannot read it: unknown (null), and the server is still reachable.

@@ -20,6 +20,7 @@ import sql from 'mssql';
 import * as serversRepo from '../store/repos/servers.js';
 import { log } from '../log.js';
 import { noteCertificate } from './certificate.js';
+import { SERVER_INFO } from './tsql.js';
 
 let secretKey = null;
 const POOLS = {
@@ -275,7 +276,7 @@ export async function testConnection(s) {
     pool.on('error', () => {});
     await pool.connect();
     try {
-        const r = await pool.request().query("SELECT CONVERT(nvarchar(128), SERVERPROPERTY(N'ProductVersion')) AS product_version;");
+        const r = await pool.request().query(SERVER_INFO);
         return r.recordset[0];
     } finally {
         await pool.close().catch(() => {});
@@ -325,7 +326,7 @@ export function connectErrorText(s, err) {
         return `${where} turned down the login ${s.username}: ${err.message}`;
     }
     if ([...codes].some((c) => /CERT|SIGNATURE/.test(c))) {
-        return `${where} uses a certificate Mostly-On does not trust (${err.message.replace(/^.* - /, '')}). Tick Trust server certificate under More options, or give the server a trusted certificate.`;
+        return `${where} uses a certificate Mostly-On does not trust (${err.message.replace(/^.* - /, '')}). Tick Trust server certificate (under Connection security), or give the server a trusted certificate.`;
     }
     if (codes.has('EHOSTUNREACH') || codes.has('ENETUNREACH')) {
         return `Mostly-On has no network route to ${s.host}. Check the host name or IP address, and that the network lets Mostly-On reach it.`;

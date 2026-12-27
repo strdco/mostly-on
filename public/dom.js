@@ -185,7 +185,7 @@ export function dataTable({ caption, columns, rows = [], groups = null, empty = 
     const table = h(
         'div.table-wrapper',
         { tabindex: 0, role: 'region', 'aria-labelledby': captionId },
-        h('table.data', h('caption', { id: captionId }, caption), h('thead', h('tr', columns.map((c) => h(`th${colClass(c)}`, { scope: 'col' }, c.label)))), bodies),
+        h('table.data', h('caption', { id: captionId }, caption), h('thead', h('tr', columns.map((c) => h(`th${c.num ? '.num' : ''}${colClass(c)}`, { scope: 'col' }, c.label)))), bodies),
     );
     if (!extra) return table;
     // The toggle stays in place (and keeps focus) in both states.
@@ -276,9 +276,10 @@ export function ago(iso) {
 /**
  * A modal form. wide: room for longer content (code). extraActions({ close, error }): more buttons
  * (type="button") left of Cancel, such as Delete; close(result) closes the dialog with that result,
- * error(message) shows a message in it.
+ * error(message) shows a message in it. enterSubmits: Enter in a field submits; otherwise it presses
+ * the first button, Cancel. steady: the top edge stays put when the content changes height (tabs).
  */
-export function formDialog({ title, fields, submitLabel = 'Save', cancelLabel = 'Cancel', danger = false, busyText = null, wide = false, extraActions = null, onSubmit, onOpen }) {
+export function formDialog({ title, fields, submitLabel = 'Save', cancelLabel = 'Cancel', danger = false, busyText = null, wide = false, steady = false, enterSubmits = false, extraActions = null, onSubmit, onOpen }) {
     return new Promise((resolve) => {
         const titleId = `dlg-${Math.random().toString(36).slice(2, 9)}`;
         const err = h('p.error-text', { role: 'alert' });
@@ -299,9 +300,17 @@ export function formDialog({ title, fields, submitLabel = 'Save', cancelLabel = 
             { method: 'dialog' },
             fields,
             err,
-            h('div.actions', extra, h('button', { type: 'submit', value: 'cancel', formnovalidate: true, autofocus: danger }, cancelLabel), submit, status),
+            h(
+                'div.actions',
+                extra,
+                enterSubmits
+                    ? h('button', { type: 'button', onclick: () => dlg.close() }, cancelLabel)
+                    : h('button', { type: 'submit', value: 'cancel', formnovalidate: true, autofocus: danger }, cancelLabel),
+                submit,
+                status,
+            ),
         );
-        dlg = h(wide ? 'dialog.wide' : 'dialog', { 'aria-labelledby': titleId }, h('h2', { id: titleId }, title), form);
+        dlg = h(`dialog${wide ? '.wide' : ''}${steady ? '.steady' : ''}`, { 'aria-labelledby': titleId }, h('h2', { id: titleId }, title), form);
         document.body.append(dlg);
         const closed = new AbortController();
         let busy = false;
@@ -338,6 +347,91 @@ export function formDialog({ title, fields, submitLabel = 'Save', cancelLabel = 
         });
         onOpen?.({ form, submit });
         dlg.showModal();
+    });
+}
+
+/**
+ * A modal that takes one thing at a time: steps, each a form of its own, with the list of steps
+ * above it. What was typed in a step stays when going back and forth.
+ * steps: [{ label, fields, submitLabel, busyText, back, onSubmit, onShow, footer }]
+ * onSubmit(values, { signal, settle }) runs before the next step; an error it throws is shown in the
+ * step, which stays. onShow() runs each time the step is reached, and may return the element to focus
+ * (else its first text field). footer({ close }): buttons in place of Cancel, Back and the submit button.
+ * Resolves, however the dialog is closed, with the last value given to settle(), or null.
+ */
+export function wizardDialog({ title, steps }) {
+    return new Promise((resolve) => {
+        const titleId = `dlg-${Math.random().toString(36).slice(2, 9)}`;
+        const closed = new AbortController();
+        let result = null;
+        const settle = (value) => (result = value);
+        const close = () => dlg.close();
+        const announce = h('p.visually-hidden', { role: 'status' });
+        const marks = steps.map((s) => h('li', h('span', s.label)));
+
+        const show = (index) => {
+            steps.forEach((s, i) => {
+                forms[i].hidden = i !== index;
+                marks[i].classList.toggle('done', i < index);
+                if (i === index) marks[i].setAttribute('aria-current', 'step');
+                else marks[i].removeAttribute('aria-current');
+            });
+            const target = steps[index].onShow?.() ?? forms[index].querySelector('input:is([type="text"], [type="password"])');
+            announce.textContent = `Step ${index + 1} of ${steps.length}: ${steps[index].label}`;
+            target?.focus();
+        };
+
+        const forms = steps.map((s, i) => {
+            let busy = false; // while onSubmit runs, neither sent again nor left
+            const err = h('p.error-text', { role: 'alert' });
+            const status = h('p.muted.busy-text', { role: 'status' });
+            // The only submit button, so Enter in a field presses it.
+            const submit = s.footer ? null : h('button.primary', { type: 'submit' }, s.submitLabel);
+            const back = s.back ? h('button', { type: 'button', onclick: () => busy || show(i - 1) }, 'Back') : null;
+            const form = h(
+                'form.stack',
+                { 'aria-labelledby': titleId },
+                s.fields,
+                err,
+                h('div.actions', s.footer ? s.footer({ close }) : [h('button', { type: 'button', onclick: close }, 'Cancel'), back, submit, status]),
+            );
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                if (busy || !submit) return;
+                busy = true;
+                err.textContent = '';
+                const values = Object.fromEntries(new FormData(form));
+                for (const cb of form.querySelectorAll('input[type=checkbox]')) values[cb.name] = cb.checked;
+                // aria-disabled, not disabled: the button keeps focus while it waits.
+                for (const b of [submit, back]) b?.setAttribute('aria-disabled', 'true');
+                status.textContent = (typeof s.busyText === 'function' ? s.busyText(values) : s.busyText) ?? '';
+                try {
+                    await s.onSubmit(values, { signal: closed.signal, settle });
+                    if (closed.signal.aborted) return;
+                    if (i + 1 < steps.length) show(i + 1);
+                    else close();
+                } catch (ex) {
+                    err.textContent = ex.message;
+                    // A long message can push the buttons out of a dialog that is full already.
+                    submit.scrollIntoView({ block: 'nearest' });
+                } finally {
+                    busy = false;
+                    status.textContent = '';
+                    for (const b of [submit, back]) b?.removeAttribute('aria-disabled');
+                }
+            });
+            return form;
+        });
+
+        const dlg = h('dialog.steady', { 'aria-labelledby': titleId }, h('h2', { id: titleId }, title), h('ol.wizard-steps', { 'aria-label': 'Steps' }, marks), announce, forms);
+        document.body.append(dlg);
+        dlg.addEventListener('close', () => {
+            closed.abort();
+            resolve(result);
+            dlg.remove();
+        });
+        dlg.showModal();
+        show(0);
     });
 }
 
