@@ -158,6 +158,30 @@ When that isn't the case, backups fail with *Operating system error 5 (Access is
 
 To set it up, NFS or SMB, follow the [setup guides](#deploying).
 
+### Backup files that are hidden in Windows
+
+When SQL Server on Linux (in a container or installed) backs up to an SMB share, the finished file can end up with the *hidden* attribute. File Explorer then doesn't show it by default, so the folder looks empty, while `ls` on Linux lists the file as usual. The backup itself is fine, and restores work.
+
+It comes from how the file is written: SQL Server writes the backup under a temporary name, gives it its final name, and deletes the temporary one. Linux's SMB client can mark a file as hidden when it deletes it, and here both names are the same file.
+
+Mostly-On clears the attribute a few seconds after each backup it takes. That needs the share mounted in the Mostly-On container (`SHARE_ACCESS=filesystem`, the default). It doesn't touch older files, and it can't do it with [`SHARE_ACCESS=sql`](#reaching-the-share-through-sql-server). To clear those yourself, run this on Windows:
+
+```bat
+attrib -H \\fileserver\sqlbackup\*.bak /S
+attrib -H \\fileserver\sqlbackup\*.trn /S
+```
+
+or this on a Linux machine that has the share mounted with SMB (it needs the `attr` package):
+
+```sh
+# Is this file hidden? 0x22000000 means yes, 0x20000000 means no.
+getfattr -n user.cifs.dosattrib -e hex /mnt/sqlbackup/Sales/FULL/<file>.bak
+
+# Clear it on every backup file:
+sudo find /mnt/sqlbackup -type f \( -name '*.bak' -o -name '*.trn' \) \
+  -exec setfattr -n user.cifs.dosattrib -v 0x20000000 {} +
+```
+
 ---
 
 ## Reaching the share through SQL Server
@@ -179,6 +203,8 @@ Mostly-On sends only the path **relative** to the shared folder (`Sales/LOG/Sale
 **Why a second certificate.** `xp_create_subdir` and `xp_delete_file` only run for members of `sysadmin`, even inside a procedure signed with `CONTROL SERVER`. With `SHARE_ACCESS=sql`, and only then, the setup script therefore signs `create_folder` and `delete_backup_file`, and only those two, with a second certificate, `mostly_on_files`, whose login is in `sysadmin`. Its private key is removed right after signing, both procedures call no other module and no dynamic SQL, they accept only the relative path in Mostly-On's own form, and `xp_delete_file` also refuses any file that is not a SQL Server backup. Mostly-On's own login still has no server role.
 
 **Free space of the share.** With `SHARE_ACCESS=sql` it is not read: the controller has no mount, and the SQL Servers have no supported way to read the free space of a share.
+
+**Hidden files on an SMB share.** Backups written by SQL Server on Linux can be hidden when you look at the share from Windows. With `SHARE_ACCESS=sql`, Mostly-On can't clear that, because SQL Server has no supported way to change a file's attributes. The backups work as usual; see [Backup files that are hidden in Windows](#backup-files-that-are-hidden-in-windows) for how to clear it yourself.
 
 **Full share, on any server.** When a backup fails because its destination is full (error 3202 with *There is not enough space on the disk* or *No space left on device*), Mostly-On raises a *Backup share full* alert for that server, next to the backup's own failure. With `SHARE_ACCESS=sql` it is the only warning about a full share, and it clears once those backups succeed again.
 

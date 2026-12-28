@@ -253,13 +253,26 @@ function checkVisible({ db, server, relPath, operationId }) {
 }
 
 /**
- * Inserts a backup set into the catalog (size as msdb recorded it) and checks
- * in the background that the file is visible where it will be needed.
+ * Clears the "hidden" attribute that a new backup file can get on an SMB share
+ * (share/filesystem.js), without waiting for it. A few seconds later, because
+ * the SMB client may still have the file's earlier attributes cached.
+ */
+const UNHIDE_DELAY_MS = 5_000;
+
+function unhideSoon({ server, relPath }) {
+    setTimeout(() => share.unhide({ server_id: server.id, rel_path: relPath }), UNHIDE_DELAY_MS).unref?.();
+}
+
+/**
+ * Inserts a backup set into the catalog (size as msdb recorded it) and, in the
+ * background, checks that the file is visible where it will be needed and that
+ * it is not left hidden on an SMB share.
  * pin: { name, by } of the backup operation, if it was asked to pin its backup.
  */
 export function recordBackupFile({ db, server, bs, relPath, operationId = null, isTail = false, type = null, pin = null }) {
     const size = bs.size_bytes;
     checkVisible({ db, server, relPath, operationId });
+    unhideSoon({ server, relPath });
     return backups.insert({
         database_id: db.id,
         server_id: server.id,

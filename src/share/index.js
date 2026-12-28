@@ -8,6 +8,7 @@
 //   exists(file, { prefer })        true | false | 'unknown' (nobody could check)
 //   existsAll(files)                Map of file id to what exists() says
 //   visibleFrom(file, servers)      [{ serverId, name, visible: true|false|null }]
+//   unhide(file)                    clears "hidden" on an SMB share; never throws (filesystem only)
 //   remove(file, { skip })          'deleted' | 'missing' | 'postponed'
 //   list(relDir, { databaseId })    file names, or null if they cannot be read
 //   spaceSupported()                whether the share's free space can be read
@@ -22,6 +23,7 @@ export const isFree = (server, relPath) => impl().isFree(server, relPath);
 export const exists = (file, opts = {}) => impl().exists(file, opts);
 export const existsAll = (files) => impl().existsAll(files);
 export const visibleFrom = (file, servers = []) => impl().visibleFrom(file, servers);
+export const unhide = (file) => impl().unhide(file);
 export const remove = (file, opts = {}) => impl().remove(file, opts);
 export const list = (relDir, opts = {}) => impl().list(relDir, opts);
 export const spaceSupported = () => impl().spaceSupported;

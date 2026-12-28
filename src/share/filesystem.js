@@ -6,6 +6,8 @@
 // controller meanwhile, the dashboard included.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as serversRepo from '../store/repos/servers.js';
 import { translatePath } from '../paths.js';
 import { engineConfig, pathOpts } from '../engine/context.js';
@@ -136,6 +138,67 @@ export async function seesShare(controllerRoot, probes) {
 export async function freeSpace(controllerRoot) {
     const s = await fs.promises.statfs(controllerRoot);
     return { total: s.blocks * s.bsize, free: s.bavail * s.bsize };
+}
+
+// The DOS attributes of a file on an SMB mount, as Linux's SMB client shows them:
+// four bytes, little-endian. Listing a file's attributes leaves this one out; it
+// has to be asked for by name.
+const DOS_ATTRIBUTES = 'user.cifs.dosattrib';
+const HIDDEN = 0x2;
+const NORMAL = 0x80;
+const ATTR_TIMEOUT_MS = 30_000;
+// getfattr's answers for a file system without DOS attributes (NFS, a local
+// disk, SMB mounted with nouser_xattr), and for a file that is gone already.
+const NOTHING_TO_UNHIDE = /No such attribute|Operation not supported|No such file or directory/;
+
+// Node cannot read or write extended attributes: the image has the attr package for it.
+const runTool = (cmd, args) =>
+    promisify(execFile)(cmd, args, { timeout: ATTR_TIMEOUT_MS, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C' } });
+let run = runTool;
+let unhideWarned = false;
+
+/** Tests only: replace the calls to getfattr and setfattr; null restores them. */
+export function _setForTests({ run: r = null } = {}) {
+    run = r ?? runTool;
+    unhideWarned = false;
+}
+
+/**
+ * Clears the "hidden" attribute of a backup file on an SMB share, and keeps its
+ * other attributes. SQL Server on Linux writes a backup under a temporary name,
+ * links it to its final name and deletes the temporary one. Linux's SMB client
+ * can mark a file it deletes as hidden, and both names are the same file, so
+ * the finished backup ends up hidden from anyone who looks at the share from
+ * Windows. Linux itself does not show it. The backup is fine either way, so
+ * this never throws: a failure is logged, once.
+ * Returns whether the file was hidden and no longer is.
+ */
+export async function unhide(file) {
+    let abs;
+    try {
+        abs = controllerPath(file.rel_path, serversRepo.get(file.server_id));
+        const { stdout } = await run('getfattr', ['--absolute-names', '-n', DOS_ATTRIBUTES, '-e', 'hex', abs]);
+        const hex = /=0x([0-9a-f]{8})\s*$/i.exec(stdout)?.[1];
+        if (!hex) throw new Error(`Unexpected answer from getfattr: ${stdout.trim()}`);
+        const value = Buffer.from(hex, 'hex');
+        const attributes = value.readUInt32LE();
+        if (!(attributes & HIDDEN)) return false;
+        // SMB takes 0 as "leave the attributes as they are", so a file with none left is NORMAL.
+        value.writeUInt32LE((attributes & ~HIDDEN) >>> 0 || NORMAL);
+        await run('setfattr', ['-n', DOS_ATTRIBUTES, '-v', `0x${value.toString('hex')}`, abs]);
+        log.debug('Cleared the "hidden" attribute of a new backup file', { file: abs });
+        return true;
+    } catch (err) {
+        if (NOTHING_TO_UNHIDE.test(err.stderr ?? '')) return false;
+        if (!unhideWarned) {
+            unhideWarned = true;
+            log.warn('Cannot check or clear the "hidden" attribute of new backup files; on an SMB share, Windows may not show them. The backups themselves are fine', {
+                file: abs ?? file.rel_path,
+                err: err.stderr?.trim() || err.message,
+            });
+        }
+        return false;
+    }
 }
 
 /** Names of the files in a backup folder under BACKUP_ROOT, or null if it cannot be read. */
