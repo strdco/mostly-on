@@ -2,7 +2,7 @@
 import http from 'node:http';
 import { Router, HttpError } from './router.js';
 import { serveStatic } from './static.js';
-import { sessionFromRequest, isSafeMethod, originAllowed, csrfValid } from './auth.js';
+import { clientAddress, sessionFromRequest, isSafeMethod, originAllowed, csrfValid } from './auth.js';
 import { log } from '../log.js';
 
 const MAX_BODY = 1024 * 1024;
@@ -104,7 +104,7 @@ export function createHttpServer(cfg, registerRoutes) {
                 body,
                 session,
                 sessionToken: token,
-                ip: req.socket.remoteAddress,
+                ip: clientAddress(cfg, req),
                 headers: {},
                 handled: false,
             };

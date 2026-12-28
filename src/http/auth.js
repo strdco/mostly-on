@@ -1,4 +1,5 @@
 // Session cookie, CSRF and origin checks, and the login rate limiter.
+import net from 'node:net';
 import * as sessions from '../store/repos/sessions.js';
 import { safeEqual } from '../crypto.js';
 
@@ -65,7 +66,27 @@ export function csrfValid(session, req) {
     return !!session && typeof t === 'string' && safeEqual(t, session.csrfToken);
 }
 
-/** Fixed-window limiter for failed logins, per client address. */
+/** An address from X-Forwarded-For without the port some proxies add (IIS, Azure), or null if it is not one. */
+function forwardedAddress(value) {
+    const v = value.trim();
+    const bare = /^\[([^\]]+)\](?::\d+)?$/.exec(v)?.[1] ?? /^([\d.]+):\d+$/.exec(v)?.[1] ?? v;
+    return net.isIP(bare) ? bare : null;
+}
+
+/**
+ * The address a request came from. Behind a proxy, every connection comes from the
+ * proxy, which adds the address it saw to the end of X-Forwarded-For. Anyone can send
+ * that header, so only the entries added by the cfg.trustProxy proxies in front count.
+ */
+export function clientAddress(cfg, req) {
+    const direct = req.socket.remoteAddress;
+    const forwarded = req.headers['x-forwarded-for'];
+    if (!cfg.trustProxy || !forwarded) return direct;
+    const entry = forwarded.split(',').at(-cfg.trustProxy);
+    return (entry && forwardedAddress(entry)) || direct;
+}
+
+/** Fixed-window limiter for failed logins, per key (routes/auth.js chooses them). */
 export class LoginLimiter {
     constructor({ maxFailures = 10, windowMs = 15 * 60_000 } = {}) {
         this.max = maxFailures;

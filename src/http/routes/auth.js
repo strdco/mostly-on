@@ -20,34 +20,40 @@ function me(session) {
 }
 
 export function authRoutes(router, { cfg }) {
-    const limiter = new LoginLimiter();
+    // Many people can share one address (a proxy, NAT, Docker), so the low limit is per
+    // address and user name: one person's typos do not lock out the others. The high
+    // limit per address stops trying many names.
+    const nameLimiter = new LoginLimiter();
+    const addressLimiter = new LoginLimiter({ maxFailures: 100 });
 
     // Login has no session yet, so it cannot carry a CSRF token; the origin
     // check in the server still applies.
     router.post(
         '/api/auth/login',
         async (ctx) => {
-            const key = ctx.ip || 'unknown';
-            if (limiter.blocked(key)) throw new HttpError(429, 'Too many failed logins. Try again later.');
             const { username, password } = ctx.body || {};
             if (typeof username !== 'string' || typeof password !== 'string' || username.length > 64 || password.length > 1024) {
                 throw new HttpError(400, 'username and password are required');
             }
+            const ip = ctx.ip || 'unknown';
+            const nameKey = `${ip} ${username.toLowerCase()}`; // user names ignore case
+            if (nameLimiter.blocked(nameKey) || addressLimiter.blocked(ip)) throw new HttpError(429, 'Too many failed logins. Try again later.');
             const user = users.getByName(username);
             const usable = user && !user.disabled_at;
             // Always run the hash check so timing does not reveal whether the user name matched.
             const passOk = await verifyPassword(password, usable ? user.password_hash : await dummy());
             if (!(usable && passOk)) {
-                limiter.fail(key);
+                nameLimiter.fail(nameKey);
+                addressLimiter.fail(ip);
                 // An unknown name is not logged: it may be a password typed in the wrong box.
-                events.add('warn', 'auth', `Failed login attempt${user ? ` for ${user.username}` : ''}`, { data: { ip: key } });
+                events.add('warn', 'auth', `Failed login attempt${user ? ` for ${user.username}` : ''}`, { data: { ip } });
                 throw new HttpError(401, 'Invalid user name or password');
             }
-            limiter.reset(key);
+            nameLimiter.reset(nameKey);
             users.recordLogin(user.id);
             const s = sessions.create(user.username, cfg.sessionTtlHours);
             ctx.headers['Set-Cookie'] = sessionCookie(cfg, s.token, s.expiresAt);
-            events.add('info', 'auth', `${user.username} logged in`, { actor: user.username, data: { ip: key } });
+            events.add('info', 'auth', `${user.username} logged in`, { actor: user.username, data: { ip } });
             return me({ username: user.username, csrfToken: s.csrfToken, mustChangePassword: !!user.must_change_password });
         },
         { auth: false, csrf: false },

@@ -205,6 +205,7 @@ Everything is set through environment variables (see `.env.example`). Everything
 | `ADMIN_USER` | | `admin` | The first user's name (see `ADMIN_PASSWORD_HASH`). |
 | `PUBLIC_URL` | | `http://localhost:8080` | The address people use to reach the dashboard. Used for the cross-site request check and for links in notifications. |
 | `COOKIE_SECURE` | | on for `https://` | Mark the login cookie Secure. |
+| `TRUST_PROXY` | | `0` | How many reverse proxies are in front of Mostly-On, usually `1`. Mostly-On then reads each person's own address from `X-Forwarded-For`, so that people behind the proxy don't share one limit on failed logins. Leave it at `0` without a proxy. See [HTTPS](setup/mostly-on-container.md#7-recommended-https). |
 | `SESSION_TTL_HOURS` | | `12` | How long a login lasts. |
 | `TZ` | | `UTC` | Time zone for schedule times such as "daily at 01:30". |
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON lines on stdout. |
