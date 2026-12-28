@@ -48,6 +48,8 @@ export function loadConfig({ requireSecrets = true } = {}) {
         publicUrl,
         publicOrigin,
         cookieSecure: bool('COOKIE_SECURE', publicUrl.startsWith('https:')),
+        // How many reverse proxies are in front (0: none). See clientAddress in http/auth.js.
+        trustProxy: int('TRUST_PROXY', 0, { min: 0, max: 10 }),
         sessionTtlHours: int('SESSION_TTL_HOURS', 12, { min: 1, max: 24 * 30 }),
         logLevel: str('LOG_LEVEL', 'info'),
         pushover: {

@@ -194,6 +194,16 @@ Leave `controller-data` as it is. That volume holds Mostly-On's catalog (setting
 
 - [ ] For anything but a lab, put a reverse proxy that handles HTTPS (nginx, Caddy, Traefik) in front of port 8080, and set `PUBLIC_URL` to its `https://` address. The login cookie is then marked Secure automatically.
 
+- [ ] Behind a proxy, also set `TRUST_PROXY=1` in `.env` (or the number of proxies, if there are more in a row), and run `docker compose up -d` again. Mostly-On limits failed logins per address, and without this setting everyone seems to come from the proxy's address: someone else's failed logins for `admin` could then block yours for 15 minutes.
+
+  - The proxy has to send the `X-Forwarded-For` header. Caddy and Traefik do. nginx needs this line next to its `proxy_pass`:
+
+    ```nginx
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    ```
+
+  - Make sure that people can only reach Mostly-On through the proxy, for example with a firewall rule for port 8080. Anyone who connects directly could fake their address and get around the limit.
+
 ## Next: your SQL Servers
 
 Set up each SQL Server with the guide that matches how it runs. You can mix them: a Windows primary with a Linux secondary works.
