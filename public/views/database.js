@@ -1373,6 +1373,12 @@ export function databaseView(id) {
         );
     }
 
+    /**
+     * A schedule that takes no backups now, so its row is greyed out: the type does not
+     * apply, or the database is log shipped but in SIMPLE recovery (recoveryCallout() says so).
+     */
+    const scheduleIdle = (db, type) => !!typeNotApplicable(db, type) || (type !== 'FULL' && db.recovery_model === 'SIMPLE');
+
     // DIFF and LOG backups build on a FULL: until Mostly-On has one, they are greyed out.
     // A backups-only database takes them only in FULL recovery, and master never.
     function backupMenu(db) {
@@ -1583,6 +1589,7 @@ export function databaseView(id) {
             dataTable({
                 caption: 'Backup schedules',
                 rows: [...db.schedules, { backup_type: 'TEST', test: true }],
+                rowClass: (s) => (!s.test && scheduleIdle(db, s.backup_type) ? 'row-off' : null),
                 columns: [
                     { label: 'Type', header: true, cell: (s) => s.backup_type },
                     {
@@ -1606,7 +1613,7 @@ export function databaseView(id) {
                                   ? [timeTag(s.last_run_at), ' ', badge(s.last_status, s.last_status.startsWith('ok') ? 'ok' : s.last_status.startsWith('skipped') ? '' : 'err')]
                                   : '–',
                     },
-                    { label: 'Next run', cell: (s) => (s.test ? (db.test_restore.schedule?.scheduled ? timeTag(db.test_restore.schedule.next_run_at) : '–') : timeTag(s.next_run_at)) },
+                    { label: 'Next run', cell: (s) => (s.test ? (db.test_restore.schedule?.scheduled ? timeTag(db.test_restore.schedule.next_run_at) : '–') : scheduleIdle(db, s.backup_type) ? '–' : timeTag(s.next_run_at)) },
                     {
                         label: 'Actions',
                         cell: (s) =>

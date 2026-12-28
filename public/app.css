@@ -681,6 +681,9 @@ table.data tr.row-err > :first-child { box-shadow: inset 4px 0 0 var(--err); }
     table.data tr.row-warn { box-shadow: inset 4px 0 0 var(--warn); }
     table.data tr.row-err { box-shadow: inset 4px 0 0 var(--err); }
 }
+/* A row that does not apply right now: greyed out, still readable. Its buttons work, and look it. */
+table.data tr.row-off > * { color: var(--muted); }
+table.data tr.row-off > th { font-weight: 400; }
 .health-reasons { margin: 0.2rem 0 0; padding: 0; list-style: none; font-size: 0.8rem; color: var(--muted); font-weight: 400; }
 .running { margin: 0.2rem 0 0; font-size: 0.8rem; color: var(--muted); }
 /* Work in progress on the Overview (overview.js withActivity()): a tiny icon after a badge,
