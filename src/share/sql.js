@@ -177,6 +177,11 @@ export async function remove(file, { skip = new Set() } = {}) {
     return 'postponed';
 }
 
+/** Not possible here: SQL Server has no supported way to change a file's attributes (see filesystem.js). */
+export async function unhide() {
+    return false;
+}
+
 /** Names of the files in a backup folder (<folder>/<type>), from the first server that sees it; null if none does. */
 export async function list(relDir, { databaseId = null } = {}) {
     for (const server of candidatesOf({ databaseId })) {

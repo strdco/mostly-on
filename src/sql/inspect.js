@@ -32,11 +32,12 @@ export async function serverInfo(serverId) {
  * Where the instance runs: { platform: 'Linux'|'Windows'|null, distribution,
  * release, container: e.g. 'LINUX CONTAINER', false when not in one, or null
  * when unknown (an older version, or a login the setup script has not given
- * VIEW SERVER STATE yet) }.
+ * VIEW SERVER STATE yet), name: the machine's (or container's) host name now;
+ * @@SERVERNAME can still be an earlier one after a container is recreated }.
  */
 export function hostOf(row) {
     const container = row.container_type ?? null;
-    return { platform: row.host_platform ?? null, distribution: row.host_distribution ?? null, release: row.host_release ?? null, container: container === 'NONE' ? false : container };
+    return { platform: row.host_platform ?? null, distribution: row.host_distribution ?? null, release: row.host_release ?? null, container: container === 'NONE' ? false : container, name: row.machine_name ?? null };
 }
 
 /** The files of a database on a server: [{ logicalName, physicalName, type }] (empty if it does not exist). */

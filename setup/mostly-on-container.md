@@ -12,6 +12,7 @@ You need:
 > **Optional, `SHARE_ACCESS=sql`:** Mostly-On reaches the backup share through the SQL Servers, so this machine does not need it.
 > Skip [step 3](#3-mount-the-share-on-this-machine), [step 5](#5-hand-the-share-to-the-container) and the share check in [step 6](#6-start-it), and in step 1 export or share the folder only to the SQL Servers.
 > The SQL Servers' service accounts must be able to read, write and delete each other's files (default ACLs, or NFS `all_squash`, when they run as different users).
+> On an SMB share, backups from SQL Server on Linux may be [hidden in Windows](../README.md#backup-files-that-are-hidden-in-windows), and Mostly-On can't fix that in this mode.
 > See [Reaching the share through SQL Server](../README.md#reaching-the-share-through-sql-server).
 > With the default, `SHARE_ACCESS=filesystem`, follow every step.
 

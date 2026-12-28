@@ -83,3 +83,94 @@ test('ensureDir: a backup root that does not exist is an error', async () => {
     //SUT + assert
     await assert.rejects(fsShare.ensureDir(srv, 'Sales/FULL'), /does not exist on the controller/);
 });
+
+/** Stands in for getfattr and setfattr: one file with these DOS attributes (as getfattr prints them), or getfattr failing. */
+function fakeAttr({ hex = null, error = null, setError = null }) {
+    const set = [];
+    fsShare._setForTests({
+        run: async (cmd, args) => {
+            if (cmd === 'getfattr') {
+                if (error) throw error;
+                return { stdout: `# file: ${args.at(-1)}\nuser.cifs.dosattrib=0x${hex}\n\n` };
+            }
+            if (setError) throw setError;
+            set.push({ value: args[args.indexOf('-v') + 1], path: args.at(-1) });
+            return { stdout: '' };
+        },
+    });
+    return set;
+}
+
+const toolError = (stderr) => Object.assign(new Error('Command failed'), { code: 1, stderr });
+
+/** Runs fn and returns the log lines it wrote at level warn. */
+async function warningsOf(fn) {
+    const lines = [];
+    const write = process.stdout.write;
+    setLogLevel('warn');
+    process.stdout.write = (line) => lines.push(String(line)) > 0;
+    try {
+        await fn();
+    } finally {
+        process.stdout.write = write;
+        setLogLevel('error');
+    }
+    return lines.filter((l) => l.includes('"level":"warn"'));
+}
+
+test('unhide: clears only the hidden attribute, and leaves a file that is not hidden alone', async (t) => {
+    t.after(() => fsShare._setForTests());
+    const cases = [
+        { hex: '22000000', written: '0x20000000' }, // archive + hidden
+        { hex: '23200000', written: '0x21200000' }, // read-only, archive and not-indexed stay
+        { hex: '02000000', written: '0x80000000' }, // hidden only: normal, because 0 changes nothing
+        { hex: '20000000', written: null },
+        { hex: '80000000', written: null },
+    ];
+    for (const { hex, written } of cases) {
+        //SETUP
+        const set = fakeAttr({ hex });
+
+        //SUT
+        const cleared = await fsShare.unhide(file(1, 'Sales/FULL/x.bak'));
+
+        assert.equal(cleared, written !== null, hex);
+        assert.deepEqual(set, written ? [{ value: written, path: path.join(root, 'Sales/FULL/x.bak') }] : [], hex);
+    }
+});
+
+test('unhide: a share without DOS attributes, or a file that is gone, is skipped without a word', async (t) => {
+    t.after(() => fsShare._setForTests());
+    for (const answer of ['No such attribute', 'Operation not supported', 'No such file or directory']) {
+        //SETUP
+        fakeAttr({ error: toolError(`getfattr: /backup/x.bak: ${answer}\n`) });
+        let cleared;
+
+        //SUT
+        const warnings = await warningsOf(async () => (cleared = await fsShare.unhide(file(1, 'Sales/FULL/x.bak'))));
+
+        assert.equal(cleared, false);
+        assert.deepEqual(warnings, [], answer);
+    }
+});
+
+test('unhide: a failure never throws, and is logged once', async (t) => {
+    t.after(() => fsShare._setForTests());
+    const failures = [
+        { hex: '22000000', setError: toolError('setfattr: /backup/x.bak: Permission denied\n') },
+        { error: Object.assign(new Error('spawn getfattr ENOENT'), { code: 'ENOENT' }) }, // attr is not installed
+        { hex: 'zz' },
+    ];
+    for (const failure of failures) {
+        //SETUP
+        fakeAttr(failure);
+
+        //SUT
+        const warnings = await warningsOf(async () => {
+            assert.equal(await fsShare.unhide(file(1, 'Sales/FULL/x.bak')), false);
+            assert.equal(await fsShare.unhide(file(2, 'Sales/FULL/y.bak')), false);
+        });
+
+        assert.equal(warnings.length, 1);
+    }
+});

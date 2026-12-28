@@ -13,6 +13,11 @@ RUN npm ci --omit=dev --no-audit --no-fund
 
 # --- runtime stage
 FROM node:26-trixie-slim
+# attr (getfattr, setfattr): clears the "hidden" flag that backup files can get
+# on an SMB share (src/share/filesystem.js). Node cannot do that itself.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends attr \
+ && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     DATA_DIR=/data \
     BACKUP_ROOT=/backup \
