@@ -51,10 +51,33 @@ export function shortEdition(edition) {
         .trim();
 }
 
-/** platformOf() as a neutral tag with the details in its tooltip. */
-function platformTag(host) {
-    const p = platformOf(host);
-    return p ? tipBadge(p.short, '', p.long) : '–';
+/**
+ * What to do about a container without a host name of its own, or null. Docker then uses the
+ * first 12 hex digits of the container's ID, so the name changes when the container is recreated.
+ * Only a tip: nothing in Mostly-On depends on the name, so there is no alert.
+ */
+export function hostNameTip(s) {
+    const host = s.health?.info?.host;
+    if (!host?.container || !/^[0-9a-f]{12}$/i.test(host.name ?? '')) return null;
+    const example = /^[a-z][a-z0-9-]{0,14}$/i.test(s.name) ? s.name : 'sql1';
+    return (
+        `This container has no host name of its own, so it was given a random one (${host.name}). That name changes each time the container is recreated, for example when you update SQL Server. ` +
+        `Mostly-On and its backups are not affected, but other tools may take it for a new server. To fix it, give it a fixed host name, for example "hostname: ${example}" in its compose file, and recreate the container.`
+    );
+}
+
+/** platformOf() as a tag with the details in its tooltip: neutral, or amber with a hostNameTip(). */
+function platformTag(s) {
+    const p = platformOf(s.health?.info?.host);
+    if (!p) return '–';
+    const tip = hostNameTip(s);
+    return tipBadge(p.short, tip ? 'warn' : '', tip ? `${p.long}. ${tip}` : p.long);
+}
+
+/** The server page's Platform line. */
+function platformCell(s) {
+    const tip = hostNameTip(s);
+    return [platformOf(s.health?.info?.host)?.long ?? '–', tip && [' ', tipBadge('no fixed host name', 'warn', tip)]];
 }
 
 const RUN_SETUP = "Download this server's setup script (the Setup button at the top of its page) and have a sysadmin run it. Running it again is always safe.";
@@ -106,7 +129,7 @@ export function serversView() {
                     { label: 'Encryption', cell: encryptionChip },
                     { label: 'Version', cell: versionCell },
                     { label: 'Edition', cell: (s) => h('span.nowrap', shortEdition(s.edition)) },
-                    { label: 'Platform', cell: (s) => platformTag(s.health?.info?.host) },
+                    { label: 'Platform', cell: (s) => platformTag(s) },
                     // User databases; master, model and msdb are on every server.
                     { label: 'Databases', num: true, cell: (s) => (s.health?.ok ? String(s.health.databases.filter((d) => !isSystem(d)).length) : '–') },
                     {
@@ -541,7 +564,7 @@ function factsPanel(s, info, more) {
             h('dt', 'Address'), h('dd.mono', serverAddress(s)),
             h('dt', 'Version'), h('dd', s.product_version ? [`${hh?.info?.versionName || ''} (${s.product_version}) `, patchBadge(s)] : '–'),
             h('dt', 'Edition'), h('dd', s.edition || '–'),
-            h('dt', 'Platform'), h('dd', platformOf(hh?.info?.host)?.long ?? '–'),
+            h('dt', 'Platform'), h('dd', platformCell(s)),
             h('dt', 'Encryption'), h('dd', encryptionCell(s)),
         ),
         h(

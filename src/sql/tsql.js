@@ -48,6 +48,7 @@ SELECT CONVERT(nvarchar(128), SERVERPROPERTY(N'ProductVersion')) AS product_vers
        CONVERT(nvarchar(260), SERVERPROPERTY(N'InstanceDefaultLogPath')) AS default_log_path,
        CONVERT(nvarchar(260), SERVERPROPERTY(N'InstanceDefaultBackupPath')) AS default_backup_path,
        CONVERT(nvarchar(128), @@SERVERNAME) AS server_name,
+       CONVERT(nvarchar(128), SERVERPROPERTY(N'MachineName')) AS machine_name,
        SYSUTCDATETIME() AS utc_now,
        DATEPART(TZOFFSET, SYSDATETIMEOFFSET()) AS tz_offset_minutes,
        @platform AS host_platform,
