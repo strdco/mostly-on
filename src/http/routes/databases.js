@@ -23,7 +23,7 @@ import { syncFromHealth, unmanagedBackups } from '../../engine/discovery.js';
 import { manageDatabase } from '../../engine/manage.js';
 import { pendingDropAt } from '../../engine/auto-manage.js';
 import { moveStatus } from '../../engine/ops/move.js';
-import { pinnedProblem, startPinnedRestore } from '../../engine/ops/pitr.js';
+import { pinnedProblem, startPinnedRestore, startBackupCopy } from '../../engine/ops/pitr.js';
 import { publish } from '../../bus.js';
 import { dbFolder } from '../../paths.js';
 import { isBackupOnly, isSystemName, skippedTypes, dbLabel, SYSTEM_DATABASE_IDS, ONLY_FULL_MASTER } from '../../engine/backup-rules.js';
@@ -166,6 +166,13 @@ export function databaseRoutes(router) {
         return backups.list({ databaseId: db.id, type, limit: Number(ctx.query.limit) || 200 });
     });
 
+    // The FULL backups a backups-only database can be put back to, newest first (its Restore… dialog).
+    // problem: why one cannot be restored from here, or null.
+    router.get('/api/databases/:id/restorable-fulls', async (ctx) => {
+        const db = mustGet(idParam(ctx.params.id));
+        return backups.list({ databaseId: db.id, type: 'FULL', includeDeleted: false, limit: 1000 }).map((f) => ({ ...f, problem: pinnedProblem(db, f) }));
+    });
+
     // Start managing a database discovered on a server; it becomes the primary.
     // A system database, or one not in FULL recovery, is managed as backups
     // only, on this server (engine/backup-rules.js); any other is log shipped.
@@ -232,9 +239,16 @@ export function databaseRoutes(router) {
         return saved;
     });
 
-    // Put the database back to exactly this pinned backup.
+    // Restore this FULL backup: a pinned one, or any one of a backups-only database.
+    // { confirm } puts the database itself back to it; { mode: 'copy', target_server_id, new_name } restores it as a new database.
     router.post('/api/databases/:id/backups/:fileId/restore', async (ctx) => {
-        const started = await startPinnedRestore(idParam(ctx.params.id), idParam(ctx.params.fileId, 'fileId'), { confirm: ctx.body?.confirm, actor: actorOf(ctx) });
+        const b = ctx.body || {};
+        if (b.mode != null && !['copy', 'rollback'].includes(b.mode)) throw new HttpError(400, 'mode must be copy or rollback');
+        const [id, fileId] = [idParam(ctx.params.id), idParam(ctx.params.fileId, 'fileId')];
+        const started =
+            b.mode === 'copy'
+                ? await startBackupCopy(id, fileId, { targetServerId: idParam(b.target_server_id, 'target_server_id'), newName: b.new_name, actor: actorOf(ctx) })
+                : await startPinnedRestore(id, fileId, { confirm: b.confirm, actor: actorOf(ctx) });
         ctx.status = 202;
         return { operation: started.operation };
     });

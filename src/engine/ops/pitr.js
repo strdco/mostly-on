@@ -1,4 +1,4 @@
-// Point-in-time restore, in two kinds, and restoring a pinned backup:
+// Point-in-time restore, in two kinds, and restoring one FULL backup:
 //
 // Copy (pitr_copy): restores the database as it was at a point in time under a new
 // name on any registered server, next to everything else. Nothing that exists
@@ -16,11 +16,14 @@
 //   restored to the same point in time, so it can follow the new branch; one that
 //   cannot is marked for reinitializing), first_log
 //
-// Pinned backup (also pitr_rollback, with params.fileId): the same rollback, to
-// exactly one pinned FULL backup, without a point in time to choose and without
-// logs. Also for a user database managed as backups only. The backup is checked
-// before anyone is disconnected; a database that cannot take a tail-log backup
-// (SIMPLE recovery) is taken OFFLINE instead, so nobody gets back in.
+// One FULL backup (also pitr_rollback, with params.fileId): the same rollback, to
+// exactly that backup, without a point in time to choose and without logs. A
+// pinned one of any user database; any one of a user database managed as backups
+// only, which has no point-in-time restore. The backup is checked before anyone
+// is disconnected; a database that cannot take a tail-log backup (SIMPLE
+// recovery) is taken OFFLINE instead, so nobody gets back in. The same backups
+// can be restored as a copy (pitr_copy with params.fileId): the copy above,
+// without fresh_log and STOPAT.
 //
 // Restoring a log WITH STOPAT leaves the database inside that log once it
 // reaches the point in time; until then the whole log is applied and the next one is
@@ -47,6 +50,7 @@ import { restorableRange, pointInTimePlan, stopReached, stopAtLocal, lineageProb
 import { confirmOnDisk, refreshFileStatus, assertSameBackup } from '../restore.js';
 import { copyMoves, inPlaceMoves } from '../restore-plan.js';
 import { translatePath, backupRelDir, dbFolder } from '../../paths.js';
+import { restoreCompatibility, majorOf } from '../../sqlversion.js';
 import { isBackupOnly, isSystemName, dbLabel } from '../backup-rules.js';
 import { pathOpts } from '../context.js';
 import { publish } from '../../bus.js';
@@ -74,7 +78,7 @@ function withPrimary(db) {
     return { db, primary, primaryServer: serversRepo.get(primary.server_id) };
 }
 
-/** What a pinned restore acts on: any user database, also one managed as backups only. */
+/** What restoring one FULL backup acts on: any user database, also one managed as backups only. */
 function pinnedDb(databaseId) {
     const db = databases.get(databaseId);
     if (!db || db.status !== 'managed') throw fail(404, 'Database is not managed');
@@ -85,7 +89,7 @@ function pinnedDb(databaseId) {
 }
 
 /**
- * Why a pinned backup of db can never be restored from here, or null. Not a
+ * Why a FULL backup of db can never be restored from here, or null. Not a
  * missing file: that may be back, so starting the restore looks again.
  */
 export function pinnedProblem(db, file) {
@@ -264,8 +268,10 @@ export async function restoreChain(
 
 // --- copy ------------------------------------------------------------------------------
 
+/** Copies `db` as it was at params.at, or (params.fileId) as it is in that one FULL backup. */
 function copySteps({ db, target, params }) {
     const name = params.newName;
+    const oneBackup = params.fileId != null;
     return [
         {
             name: 'validate',
@@ -279,13 +285,13 @@ function copySteps({ db, target, params }) {
                 return `${target.name} is ready; ${name} does not exist there yet`;
             },
         },
-        freshLogStep(db, params.at),
+        ...(oneBackup ? [] : [freshLogStep(db, params.at)]),
         {
             name: 'plan',
             label: 'Choose the backups to restore',
-            guidance: 'Nothing has been restored yet. If a backup file is missing, put it back on the share and resume, or choose a later point in time.',
+            guidance: `Nothing has been restored yet. If a backup file is missing, put it back on the share and resume, or choose ${oneBackup ? 'another backup' : 'a later point in time'}.`,
             check: (ctx) => (ctx.state.plan ? 'Already chosen' : false),
-            run: (ctx) => makePlan(ctx, db, params.at),
+            run: (ctx) => (oneBackup ? planBackup(ctx, params.fileId) : makePlan(ctx, db, params.at)),
         },
         {
             name: 'prepare',
@@ -302,11 +308,12 @@ function copySteps({ db, target, params }) {
         },
         {
             name: 'restore',
-            label: `Restore ${name} on ${target.name} to the point in time`,
+            label: `Restore ${name} on ${target.name} ${oneBackup ? `from ${backupKind(params)}` : 'to the point in time'}`,
             guidance: `${name} on ${target.name} is only partly restored (RESTORING). Fix the cause and resume, or remove it with DROP DATABASE [${name}]; on ${target.name} and mark the operation resolved. ${db.name} itself is not affected.`,
             run: async (ctx) => {
-                const r = await restoreChain(ctx, { key: 'copy', server: target, name, files: planFiles(ctx), at: params.at, moves: ctx.state.moves, mustNotExist: true });
+                const r = await restoreChain(ctx, { key: 'copy', server: target, name, files: planFiles(ctx), at: oneBackup ? null : params.at, moves: ctx.state.moves, mustNotExist: true });
                 ctx.save({ stoppedAt: r.position });
+                if (oneBackup) return `Restored; it ends at LSN ${r.position}`;
                 return `${r.logIds.length} log backup(s) restored; stopped at LSN ${r.position}`;
             },
         },
@@ -378,12 +385,15 @@ function freshLogStep(db, at) {
 
 // --- rollback ---------------------------------------------------------------------------
 
+/** What a restore of one backup goes to. params.pinned is only there since unpinned ones can be restored too. */
+const backupKind = (params) => (params.pinned === false ? 'the full backup' : 'the pinned backup');
+
 function rollbackSteps({ db, primaryServer, params, holder }) {
-    const pinned = params.fileId != null;
-    const target = pinned ? 'the pinned backup' : 'the point in time';
+    const oneBackup = params.fileId != null;
+    const target = oneBackup ? backupKind(params) : 'the point in time';
     const live = (server) => inspect.dbRestoreState(server.id, db.name);
     const at = params.at;
-    const backOnline = pinned
+    const backOnline = oneBackup
         ? `To keep ${db.name} as it was instead, on ${primaryServer.name}: if it is OFFLINE, run ALTER DATABASE [${db.name}] SET ONLINE; if it is RESTORING, run RESTORE DATABASE [${db.name}] WITH RECOVERY; ` +
           `and ALTER DATABASE [${db.name}] SET MULTI_USER; then mark this operation resolved.`
         : `To keep ${db.name} as it was instead, run RESTORE DATABASE [${db.name}] WITH RECOVERY; and ALTER DATABASE [${db.name}] SET MULTI_USER; on ${primaryServer.name}, ` +
@@ -407,7 +417,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
             run: async (ctx) => {
                 const p = await inspect.dbRestoreStateStarted(primaryServer.id, db.name);
                 if (!p || p.state !== 'ONLINE' || p.standby) throw new Error(`${db.name} is ${p ? p.state : 'missing'} on ${primaryServer.name}; a rollback needs it ONLINE`);
-                if (pinned) return checkPinned(ctx, db, primaryServer);
+                if (oneBackup) return checkBackup(ctx, db, primaryServer);
                 const range = restorableRange({ files: familyFiles(db), lineage: forks.lineage(db.id) });
                 if (!range.from || new Date(at).getTime() < new Date(range.from).getTime()) throw new Error(`${at} can no longer be restored: ${range.problem ?? `the oldest point in time is ${range.from}`}`);
                 forks.ensureRoot(db.id, p.recoveryForkGuid);
@@ -417,7 +427,7 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
         },
         {
             name: 'tail_log',
-            label: pinned ? `Disconnect everyone from ${db.name} on ${primaryServer.name}` : `Disconnect users and take a tail-log backup on ${primaryServer.name}`,
+            label: oneBackup ? `Disconnect everyone from ${db.name} on ${primaryServer.name}` : `Disconnect users and take a tail-log backup on ${primaryServer.name}`,
             guidance: `Users may be locked out of ${db.name} on ${primaryServer.name}. ${backOnline} If the error says the database is in use, another program grabbed the one allowed connection: resume to try again.`,
             check: async (ctx) => {
                 if (ctx.state.tailFileId && backups.get(ctx.state.tailFileId)) return `Tail log #${ctx.state.tailFileId} already taken`;
@@ -428,11 +438,11 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
                 return `The tail-log backup was taken before the interruption; recorded as #${file.id}`;
             },
             run: async (ctx) => {
-                if (pinned && !ctx.state.takeTail) {
+                if (oneBackup && !ctx.state.takeTail) {
                     await P.run(primaryServer.id, P.setState({ db: db.name, state: 'OFFLINE' }), { timeoutMs: 120_000 });
                     return `${db.name} is offline. It has no log backups, so the changes made since its last backup are gone once it is restored`;
                 }
-                if (!pinned) await waitPastPointInTime(ctx, at);
+                if (!oneBackup) await waitPastPointInTime(ctx, at);
                 await ensureDir(primaryServer, backupRelDir(db.name, 'LOG', folderServer(db)));
                 const relPath = await uniqueRelPath(db, 'LOG', primaryServer);
                 ctx.save({ tailRelPath: relPath });
@@ -455,19 +465,19 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
             label: 'Choose the backups to restore',
             guidance: `${db.name} on ${primaryServer.name} accepts no changes right now. If a backup file is missing, put it back on the share and resume. ${backOnline}`,
             check: (ctx) => (ctx.state.plan ? 'Already chosen' : false),
-            run: (ctx) => (pinned ? planPinned(ctx, params.fileId) : makePlan(ctx, db, at)),
+            run: (ctx) => (oneBackup ? planBackup(ctx, params.fileId) : makePlan(ctx, db, at)),
         },
         {
             name: 'restore_primary',
             label: `Restore ${db.name} on ${primaryServer.name} to ${target}`,
-            guidance: `${db.name} on ${primaryServer.name} is being restored and accepts no changes. Fix the cause and resume; the backups from after ${target}${pinned ? '' : ', including the tail-log backup,'} are still on the share.`,
+            guidance: `${db.name} on ${primaryServer.name} is being restored and accepts no changes. Fix the cause and resume; the backups from after ${target}${oneBackup ? '' : ', including the tail-log backup,'} are still on the share.`,
             run: async (ctx) => {
                 const files = planFiles(ctx);
                 const moves = ctx.state.moves?.primary ?? (await placeInPlace(primaryServer, db.name, files.full));
                 ctx.save({ moves: { ...(ctx.state.moves ?? {}), primary: moves } });
-                const r = await restoreChain(ctx, { key: 'primary', server: primaryServer, name: db.name, files, at: pinned ? null : at, moves, replace: true, priority: true });
+                const r = await restoreChain(ctx, { key: 'primary', server: primaryServer, name: db.name, files, at: oneBackup ? null : at, moves, replace: true, priority: true });
                 ctx.save({ stoppedAt: r.position, usedLogIds: r.logIds });
-                if (pinned) return `Restored; it ends at LSN ${r.position}`;
+                if (oneBackup) return `Restored; it ends at LSN ${r.position}`;
                 // The new branch starts on the fork it stopped on: not the newest one after an earlier rollback.
                 const fork = (await live(primaryServer))?.forkGuid;
                 if (fork && forks.get(db.id, fork)) ctx.save({ parentForkGuid: fork });
@@ -502,34 +512,34 @@ function rollbackSteps({ db, primaryServer, params, holder }) {
             guidance: `${db.name} is online again. Resume to record its new branch of history; until then no backups run.`,
             run: async (ctx) => {
                 const note = await recordFork(db, primaryServer, ctx);
-                events.add('warn', 'restore', pinned ? `${db.name} on ${primaryServer.name} was restored to ${pinnedWords(params)}` : `${db.name} was rolled back to ${at} on ${primaryServer.name}`, { databaseId: db.id, serverId: primaryServer.id, operationId: ctx.op.id });
+                events.add('warn', 'restore', oneBackup ? `${db.name} on ${primaryServer.name} was restored to ${backupWords(params)}` : `${db.name} was rolled back to ${at} on ${primaryServer.name}`, { databaseId: db.id, serverId: primaryServer.id, operationId: ctx.op.id });
                 publish('database.changed', { databaseId: db.id });
                 return note;
             },
         },
         {
             name: 'secondaries',
-            label: pinned ? 'Restore the secondaries to the same backup' : 'Restore the secondaries to the same point in time',
+            label: oneBackup ? 'Restore the secondaries to the same backup' : 'Restore the secondaries to the same point in time',
             guidance: `${db.name} is online on ${primaryServer.name}. Resume to try the secondaries again; a secondary that cannot be restored is marked for reinitializing.`,
             run: (ctx) => rollbackSecondaries(ctx, db, params),
         },
-        firstLogStep(db, primaryServer, holder, { trigger: 'point-in-time', what: pinned ? 'restore' : 'rollback', category: 'restore' }),
+        firstLogStep(db, primaryServer, holder, { trigger: 'point-in-time', what: oneBackup ? 'restore' : 'rollback', category: 'restore' }),
     ];
 }
 
 /** "the pinned backup “Before release 4.2” of 2026-11-21T01:00:05.000Z", for events. */
-function pinnedWords(params) {
-    return `the pinned backup ${params.pinName ? `“${params.pinName}” ` : ''}of ${params.at}`;
+function backupWords(params) {
+    return `${backupKind(params)} ${params.pinName ? `“${params.pinName}” ` : ''}of ${params.at}`;
 }
 
 /**
- * The checks before a pinned restore disconnects anyone: the file is there, is
+ * The checks before a restore of one backup disconnects anyone: the file is there, is
  * the backup it was, and this server can read it (RESTORE FILELISTONLY refuses
  * one from a newer SQL Server version). Also decides how users are disconnected.
  */
-async function checkPinned(ctx, db, primaryServer) {
+async function checkBackup(ctx, db, primaryServer) {
     const file = backups.get(ctx.params.fileId);
-    if (!file) throw new Error('The pinned backup is no longer in the catalog');
+    if (!file) throw new Error('The backup is no longer in the catalog');
     if ((await confirmOnDisk(file)) === false) throw new Error(`Backup file ${file.rel_path} is missing from the backup share`);
     const problem = pinnedProblem(db, file);
     if (problem) throw new Error(problem);
@@ -547,9 +557,11 @@ async function checkPinned(ctx, db, primaryServer) {
     return `${db.name} is online on ${primaryServer.name}, and ${file.rel_path} can be restored there`;
 }
 
-/** The plan of a pinned restore: that one FULL, nothing else. */
-async function planPinned(ctx, fileId) {
+/** The plan of a restore of one backup: that FULL, nothing else. */
+async function planBackup(ctx, fileId) {
     const full = backups.get(fileId);
+    if (!full) throw new Error('The backup is no longer in the catalog');
+    if ((await confirmOnDisk(full)) === false) throw new Error(`Backup file ${full.rel_path} is missing from the backup share`);
     ctx.save({ plan: { fullId: full.id, diffId: null, logIds: [] }, planFileIds: [full.id] });
     return `FULL ${full.rel_path}, and nothing after it`;
 }
@@ -563,16 +575,16 @@ async function placeInPlace(server, name, full) {
 }
 
 async function rollbackSecondaries(ctx, db, params) {
-    const pinned = params.fileId != null;
-    const at = pinned ? null : params.at;
-    const target = pinned ? 'the pinned backup' : 'the point in time';
-    const to = pinned ? pinnedWords(params) : at;
+    const oneBackup = params.fileId != null;
+    const at = oneBackup ? null : params.at;
+    const target = oneBackup ? backupKind(params) : 'the point in time';
+    const to = oneBackup ? backupWords(params) : at;
     const files = planFiles(ctx);
     const lineage = forks.lineage(db.id);
     const lines = [];
     const needsReseed = (r, why) => {
-        databases.updateReplica(db.id, r.server_id, { chain_state: 'needs_reseed', chain_reason: `After the ${pinned ? 'restore' : 'rollback'} to ${to}: ${why}` });
-        events.add('error', 'restore', `${r.server_name} could not be restored to ${target} ${db.name} was ${pinned ? 'restored' : 'rolled back'} to (${why}). Reinitialize it (Reinitialize).`, {
+        databases.updateReplica(db.id, r.server_id, { chain_state: 'needs_reseed', chain_reason: `After the ${oneBackup ? 'restore' : 'rollback'} to ${to}: ${why}` });
+        events.add('error', 'restore', `${r.server_name} could not be restored to ${target} ${db.name} was ${oneBackup ? 'restored' : 'rolled back'} to (${why}). Reinitialize it (Reinitialize).`, {
             databaseId: db.id,
             serverId: r.server_id,
             operationId: ctx.op.id,
@@ -618,6 +630,34 @@ async function rollbackSecondaries(ctx, db, params) {
 
 // --- starting and resuming -----------------------------------------------------------------
 
+/** The server and name of a new copy, checked: { target, name }. */
+async function copyTarget(db, { targetServerId, newName }) {
+    const target = serversRepo.get(targetServerId);
+    if (!target) throw fail(404, 'Choose the server to restore the copy on');
+    if (!target.enabled) throw fail(409, `Server ${target.name} is disabled`);
+    if (!health.getHealth(target.id)?.ok) throw fail(503, `${target.name} is unreachable`);
+    const name = String(newName ?? '').trim();
+    if (!NAME_RE.test(name)) throw fail(400, 'The new name may use letters, digits, _ and - (up to 100 characters)');
+    if (name.toLowerCase() === db.name.toLowerCase()) throw fail(400, `The copy needs a name other than ${db.name}`);
+    // Asked live: the health snapshot can be seconds old (a copy restored just now), and
+    // SQL Server compares names without case. The snapshot is only a fallback.
+    const existing = await inspect.dbRestoreState(target.id, name).catch(() => health.dbState(target.id, name));
+    if (existing) throw fail(409, `A database named ${name} already exists on ${target.name}`);
+    return { target, name };
+}
+
+function startCopy(db, target, params, { ctx, actor }) {
+    const stepDefs = copySteps({ db, target, params });
+    const operation = createOperation({ type: 'pitr_copy', databaseId: db.id, serverId: target.id, params, ctx, stepDefs, createdBy: actor });
+    events.add('info', 'restore', `Restoring a copy of ${db.name} as it was at ${params.at}: ${params.newName} on ${target.name}`, {
+        databaseId: db.id,
+        serverId: target.id,
+        operationId: operation.id,
+        errorLog: [target.id],
+    });
+    return { operation, done: executeCopy(operation.id, stepDefs, db, params, target) };
+}
+
 /**
  * Starts a point-in-time restore.
  *   mode 'copy':     { at, targetServerId, newName } (at: an ISO time, or 'now')
@@ -630,27 +670,8 @@ export async function startPointInTime(databaseId, { mode, at, targetServerId, n
     const { db, primaryServer } = managedDb(databaseId);
 
     if (mode === 'copy') {
-        const target = serversRepo.get(targetServerId);
-        if (!target) throw fail(404, 'Choose the server to restore the copy on');
-        if (!target.enabled) throw fail(409, `Server ${target.name} is disabled`);
-        if (!health.getHealth(target.id)?.ok) throw fail(503, `${target.name} is unreachable`);
-        const name = String(newName ?? '').trim();
-        if (!NAME_RE.test(name)) throw fail(400, 'The new name may use letters, digits, _ and - (up to 100 characters)');
-        if (name.toLowerCase() === db.name.toLowerCase()) throw fail(400, `The copy needs a name other than ${db.name}`);
-        // Asked live: the health snapshot can be seconds old (a copy restored just now), and
-        // SQL Server compares names without case. The snapshot is only a fallback.
-        const existing = await inspect.dbRestoreState(target.id, name).catch(() => health.dbState(target.id, name));
-        if (existing) throw fail(409, `A database named ${name} already exists on ${target.name}`);
-        const params = { mode, at: stopAt, targetServerId: target.id, newName: name };
-        const stepDefs = copySteps({ db, target, params });
-        const operation = createOperation({ type: 'pitr_copy', databaseId: db.id, serverId: target.id, params, stepDefs, createdBy: actor });
-        events.add('info', 'restore', `Restoring a copy of ${db.name} as it was at ${stopAt}: ${name} on ${target.name}`, {
-            databaseId: db.id,
-            serverId: target.id,
-            operationId: operation.id,
-            errorLog: [target.id],
-        });
-        return { operation, done: executeCopy(operation.id, stepDefs, db, params, target) };
+        const { target, name } = await copyTarget(db, { targetServerId, newName });
+        return startCopy(db, target, { mode, at: stopAt, targetServerId: target.id, newName: name }, { actor });
     }
 
     if (confirm !== db.name) throw fail(400, `Type the database name (${db.name}) to confirm the rollback`);
@@ -668,27 +689,57 @@ export async function startPointInTime(databaseId, { mode, at, targetServerId, n
 }
 
 /**
- * Puts a database back to exactly one pinned FULL backup, with its secondaries
+ * A FULL backup that can be restored by itself, for the two functions below. It
+ * must be pinned, unless the database is managed as backups only: a log-shipped
+ * one has point-in-time restore for the others.
+ */
+function restorableFull(db, fileId) {
+    const file = backups.get(fileId);
+    if (!file || file.database_id !== db.id) throw fail(404, `That backup of ${db.name} is not in the catalog`);
+    if (file.type !== 'FULL') throw fail(409, 'Only a FULL backup can be restored by itself');
+    if (!file.pinned_at && !isBackupOnly(db)) throw fail(409, 'That backup is not pinned. Pin it first.');
+    const problem = pinnedProblem(db, file);
+    if (problem) throw fail(409, problem);
+    return file;
+}
+
+async function assertOnShare(file) {
+    if (file.file_status !== 'present' && (await confirmOnDisk(file, { attempts: 1 })) === false) {
+        throw fail(409, `Its file ${file.rel_path} is missing from the backup share. Put it back, then try again.`);
+    }
+}
+
+const fullParams = (file) => ({ at: file.backup_finish, fileId: file.id, pinned: !!file.pinned_at, pinName: file.pin_name });
+
+/** Restores one FULL backup as a new database, `newName`, on any registered server. Nothing that exists is touched. */
+export async function startBackupCopy(databaseId, fileId, { targetServerId, newName, actor = null }) {
+    const { db } = pinnedDb(databaseId);
+    const file = restorableFull(db, fileId);
+    const { target, name } = await copyTarget(db, { targetServerId, newName });
+    const major = (id) => health.getHealth(id)?.info?.majorVersion ?? majorOf(serversRepo.get(id)?.product_version);
+    const compat = restoreCompatibility(major(file.server_id), major(target.id));
+    if (!compat.ok && compat.reason !== 'Unknown version') throw fail(409, compat.reason);
+    await assertOnShare(file);
+    // ctx.fileId: retention keeps it until the copy is done (filesInUse()).
+    return startCopy(db, target, { mode: 'copy', ...fullParams(file), targetServerId: target.id, newName: name }, { ctx: { fileId: file.id }, actor });
+}
+
+/**
+ * Puts a database back to exactly one FULL backup, with its secondaries
  * (a pitr_rollback with params.fileId). confirm must be the database name.
  */
 export async function startPinnedRestore(databaseId, fileId, { confirm, actor = null }) {
     const { db, primaryServer } = pinnedDb(databaseId);
-    const file = backups.get(fileId);
-    if (!file || file.database_id !== db.id) throw fail(404, `That backup of ${db.name} is not in the catalog`);
-    if (!file.pinned_at) throw fail(409, 'That backup is not pinned. Pin it first.');
-    const problem = pinnedProblem(db, file);
-    if (problem) throw fail(409, problem);
+    const file = restorableFull(db, fileId);
     if (confirm !== db.name) throw fail(400, `Type the database name (${db.name}) to confirm the restore`);
-    if (file.file_status !== 'present' && (await confirmOnDisk(file, { attempts: 1 })) === false) {
-        throw fail(409, `Its file ${file.rel_path} is missing from the backup share. Put it back, then try again.`);
-    }
+    await assertOnShare(file);
     if (!health.getHealth(primaryServer.id)?.ok) throw fail(503, `${primaryServer.name} must be online to restore ${db.name}`);
-    const params = { mode: 'rollback', at: file.backup_finish, fileId: file.id, pinName: file.pin_name, primaryServerId: primaryServer.id };
+    const params = { mode: 'rollback', ...fullParams(file), primaryServerId: primaryServer.id };
     const holder = lockHolder(db);
     const stepDefs = rollbackSteps({ db, primaryServer, params, holder });
     // ctx.fileId: retention keeps it from now on, also if it is unpinned meanwhile (filesInUse()).
     const operation = createOperation({ type: 'pitr_rollback', databaseId: db.id, serverId: primaryServer.id, params, ctx: { fileId: file.id }, stepDefs, createdBy: actor });
-    events.add('warn', 'restore', `Restoring ${dbLabel(db)} to ${pinnedWords(params)}`, {
+    events.add('warn', 'restore', `Restoring ${dbLabel(db)} to ${backupWords(params)}`, {
         databaseId: db.id,
         serverId: primaryServer.id,
         operationId: operation.id,
@@ -714,7 +765,7 @@ function executeRollback(opId, stepDefs, holder, db, params) {
     return runOperation(opId, stepDefs)
         .then((op) => {
             if (op.status === 'succeeded') {
-                events.add('info', 'restore', params.fileId ? `Restore of ${dbLabel(db)} to ${pinnedWords(params)} completed` : `Rollback of ${db.name} to ${params.at} completed`, { databaseId: db.id, operationId: op.id, errorLog: [params.primaryServerId] });
+                events.add('info', 'restore', params.fileId ? `Restore of ${dbLabel(db)} to ${backupWords(params)} completed` : `Rollback of ${db.name} to ${params.at} completed`, { databaseId: db.id, operationId: op.id, errorLog: [params.primaryServerId] });
             }
             publish('database.changed', { databaseId: db.id });
             return op;

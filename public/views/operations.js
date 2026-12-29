@@ -21,7 +21,7 @@ export function opTitle(op, { links = true } = {}) {
     if (op.type === 'seed') return `Add secondary${op.params.overwrite ? ' (replacing an existing copy)' : ''}`;
     if (op.type === 'move_database') return `Move from ${op.params.fromServerName} to ${op.params.toServerName}`;
     if (op.type === 'pitr_copy') return ['Restore a copy as it was at ', timeTag(op.params.at), ` (${op.params.newName})`];
-    if (op.type === 'pitr_rollback' && op.params.fileId) return [`Restore pinned backup${op.params.pinName ? ` “${op.params.pinName}”` : ''} from `, timeTag(op.params.at)];
+    if (op.type === 'pitr_rollback' && op.params.fileId) return [`Restore ${op.params.pinned === false ? 'full' : 'pinned'} backup${op.params.pinName ? ` “${op.params.pinName}”` : ''} from `, timeTag(op.params.at)];
     if (op.type === 'pitr_rollback') return ['Roll back to ', timeTag(op.params.at)];
     if (op.type === 'job') {
         const name = `Job ${op.params.jobName}`;
