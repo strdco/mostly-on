@@ -2,8 +2,8 @@
 // now. Pure: no I/O, so the rules are easy to test.
 //
 // A backups-only database is backed up on its own server and never shipped,
-// failed over or restored to a point in time by Mostly-On (only to a pinned
-// backup, and never a system database): the system databases master, model and
+// failed over or restored to a point in time by Mostly-On (only to one of its
+// FULL backups, and never a system database): the system databases master, model and
 // msdb, and user databases that were not in FULL recovery when they started
 // being managed. Each belongs to one server (every server has its own master).
 

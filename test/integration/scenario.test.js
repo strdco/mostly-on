@@ -919,6 +919,29 @@ test('8. system databases and SIMPLE databases are backed up on their own server
         await succeeded(api.post(`/api/operations/${failed.id}/resume`).then(() => api.waitOp(failed.id)));
         assert.deepEqual(await marks(), ['keep']);
 
+        // So can any other FULL backup of it, without pinning it: the Restore… dialog lists them.
+        const plain = (await succeeded(api.waitOp((await api.post(`/api/databases/${id}/backups`, { type: 'FULL' })).operation.id))).ctx;
+        const offered = await api.get(`/api/databases/${id}/restorable-fulls`);
+        assert.equal(offered[0].id, plain.fileId, 'the newest first');
+        assert.ok(offered.every((f) => f.type === 'FULL' && f.file_status === 'present'));
+        await q('sql1', `INSERT INTO ${SCRATCH}.dbo.marks (note) VALUES ('gone 3');`);
+        await succeeded(api.waitOp((await api.post(`/api/databases/${id}/backups/${plain.fileId}/restore`, { confirm: SCRATCH })).operation.id));
+        assert.deepEqual(await marks(), ['keep']);
+
+        // Or restored as a copy, next to it or on another server; the database itself is not touched.
+        await q('sql1', `INSERT INTO ${SCRATCH}.dbo.marks (note) VALUES ('after');`);
+        for (const s of ['sql1', 'sql2']) {
+            const copy = await succeeded(api.waitOp((await api.post(`/api/databases/${id}/backups/${plain.fileId}/restore`, { mode: 'copy', target_server_id: ids[s], new_name: `${SCRATCH}_copy` })).operation.id));
+            assert.equal(copy.type, 'pitr_copy');
+            assert.deepEqual((await q(s, `SELECT note FROM ${SCRATCH}_copy.dbo.marks;`)).map((r) => r.note), ['keep']);
+            await assert.rejects(
+                api.post(`/api/databases/${id}/backups/${plain.fileId}/restore`, { mode: 'copy', target_server_id: ids[s], new_name: `${SCRATCH}_copy` }),
+                conflict(/already exists/),
+            );
+            await q(s, `DROP DATABASE ${SCRATCH}_copy;`);
+        }
+        assert.deepEqual(await marks(), ['after', 'keep']);
+
         // Switched to FULL recovery, it gets LOG backups (the first one is a FULL, which starts the log chain).
         await q('sql1', `ALTER DATABASE ${SCRATCH} SET RECOVERY FULL;`);
         await waitFor('the health check to see FULL recovery', async () => (await dbOf(id)).recovery_model === 'FULL');
@@ -954,7 +977,7 @@ test('8. system databases and SIMPLE databases are backed up on their own server
         assert.ok((await api.get('/api/databases')).some((d) => d.id === master.sql1));
     } finally {
         for (const id of managed) await api.post(`/api/databases/${id}/unmanage`, { confirm: (await dbOf(id).catch(() => null))?.name }).catch(() => {});
-        for (const s of ['sql1', 'sql2']) await q(s, `IF DB_ID(N'${SCRATCH}') IS NOT NULL DROP DATABASE ${SCRATCH};`).catch(() => {});
+        for (const s of ['sql1', 'sql2']) for (const n of [SCRATCH, `${SCRATCH}_copy`]) await q(s, `IF DB_ID(N'${n}') IS NOT NULL DROP DATABASE ${n};`).catch(() => {});
         await q('sql2', `ALTER DATABASE model SET RECOVERY ${modelWas};`).catch(() => {});
     }
 });

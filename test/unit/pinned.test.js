@@ -10,7 +10,9 @@ import * as forks from '../../src/store/repos/forks.js';
 import * as backups from '../../src/store/repos/backups.js';
 import { onLineage, retentionPlan } from '../../src/engine/chain.js';
 import { startBackup } from '../../src/engine/backup.js';
-import { pinnedProblem, startPinnedRestore, startPointInTime } from '../../src/engine/ops/pitr.js';
+import * as health from '../../src/engine/health.js';
+import * as ops from '../../src/store/repos/operations.js';
+import { pinnedProblem, startPinnedRestore, startBackupCopy, startPointInTime } from '../../src/engine/ops/pitr.js';
 import { databaseRoutes } from '../../src/http/routes/databases.js';
 import { setLogLevel } from '../../src/log.js';
 
@@ -135,5 +137,41 @@ test('restoring a pinned backup is refused without the name, unpinned, from anot
     const util = databases.manage({ name: 'Util', familyGuid: null, primaryServerId: s1.id, backupOnly: true });
     const pinned = backups.pin(addFile(util, s1, { family_guid: null }).id);
     await assert.rejects(startPinnedRestore(util.id, pinned.id, { confirm: 'Util' }), status(503, /must be online/));
+    // It has no point in time to go back to, so its other full backups can be restored too, but only full ones.
+    const unpinned = addFile(util, s1, { family_guid: null });
+    await assert.rejects(startPinnedRestore(util.id, unpinned.id, { confirm: 'util' }), status(400, /Type the database name/));
+    await assert.rejects(startPinnedRestore(util.id, unpinned.id, { confirm: 'Util' }), status(503, /must be online/));
+    await assert.rejects(startPinnedRestore(util.id, addFile(util, s1, { type: 'LOG', family_guid: null }).id, { confirm: 'Util' }), status(409, /Only a FULL backup/));
+    await assert.rejects(startPinnedRestore(master.id, addFile(master, s1, { family_guid: null }).id, { confirm: 'master' }), status(409, /never restores system databases/));
     await assert.rejects(startPointInTime(util.id, { mode: 'rollback', at: '2026-01-02T00:00:00.000Z', confirm: 'Util' }), status(409, /does not perform managed restores/));
+});
+
+test('a FULL backup of a backups-only database can be restored as a copy, never over something else', async () => {
+    const { s1, db } = setup();
+    const status = (code, re) => (err) => err.status === code && re.test(err.message);
+    const add = (name) => servers.create(servers.validate({ name, host: name, username: 'u', password: 'p', sql_backup_root: '/b' }), crypto.randomBytes(32));
+    const [old, down] = [add('old'), add('down')];
+    const up = (s, major, dbs = []) => health._setForTests(s.id, { ok: true, info: { majorVersion: major }, databases: dbs.map((name) => ({ name, state: 'ONLINE' })) });
+    up(s1, 16, ['Util', 'Taken']);
+    up(old, 15);
+    health._setForTests(down.id, { ok: false, databases: [] });
+    const util = databases.manage({ name: 'Util', familyGuid: null, primaryServerId: s1.id, backupOnly: true });
+    const full = addFile(util, s1, { family_guid: null });
+    const copy = (d, file, targetServerId, newName) => startBackupCopy(d.id, file.id, { targetServerId, newName });
+
+    await assert.rejects(copy(util, full, s1.id, 'util'), status(400, /a name other than Util/));
+    await assert.rejects(copy(util, full, s1.id, 'no spaces'), status(400, /letters, digits/));
+    await assert.rejects(copy(util, full, s1.id, 'Taken'), status(409, /already exists on sql1/));
+    await assert.rejects(copy(util, full, down.id, 'Util_copy'), status(503, /unreachable/));
+    await assert.rejects(copy(util, full, old.id, 'Util_copy'), status(409, /cannot restore backups from/));
+    await assert.rejects(copy(util, addFile(util, s1, { type: 'LOG', family_guid: null }), s1.id, 'Util_copy'), status(409, /Only a FULL backup/));
+    await assert.rejects(copy(db, addFile(db, s1), s1.id, 'Sales_copy'), status(409, /not pinned/), 'a log-shipped database: pinned ones only');
+    const master = databases.manage({ name: 'master', familyGuid: null, primaryServerId: s1.id, backupOnly: true, fullOnly: true });
+    await assert.rejects(copy(master, addFile(master, s1, { family_guid: null }), s1.id, 'master_copy'), status(409, /never restores system databases/));
+
+    const { operation, done } = await copy(util, full, s1.id, 'Util_copy');
+    assert.equal(operation.type, 'pitr_copy');
+    assert.equal(ops.get(operation.id).ctx.fileId, full.id, 'retention keeps the file meanwhile');
+    assert.deepEqual(operation.steps.map((s) => s.name), ['validate', 'plan', 'prepare', 'restore', 'recover'], 'no log backup');
+    await done; // no SQL Server here: it stops at the first step
 });

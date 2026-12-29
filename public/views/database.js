@@ -74,10 +74,14 @@ const TEST_OFF_HELP =
  * why: the reason one cannot (an older SQL Server version than the primary), or null.
  */
 function testServerChoices(db, servers) {
-    const primaryId = db.primary?.server_id;
-    const primary = servers.find((s) => s.id === primaryId)?.health?.info;
+    return restoreServerChoices(db, servers).filter((c) => c.server.id !== db.primary?.server_id);
+}
+
+/** The same for a copy a person asks for, which may also go to the primary. */
+function restoreServerChoices(db, servers) {
+    const primary = servers.find((s) => s.id === db.primary?.server_id)?.health?.info;
     return servers
-        .filter((s) => s.enabled && s.id !== primaryId)
+        .filter((s) => s.enabled)
         .map((s) => {
             const info = s.health?.info;
             const tooOld = primary?.majorVersion && info?.majorVersion && info.majorVersion < primary.majorVersion;
@@ -828,6 +832,9 @@ function copyName(db, d) {
     return `${db.name}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`.slice(0, 100);
 }
 
+const copyNameInput = () =>
+    h('input', { type: 'text', name: 'new_name', required: true, maxlength: 100, pattern: '[A-Za-z0-9_][A-Za-z0-9_\\-]*', autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false' });
+
 /**
  * What putting the database back does to the people using it and to its secondaries, as list items.
  *   what: 'rollback' or 'restore'; to: 'point in time' or 'backup'; extra: more items, after the first
@@ -903,31 +910,104 @@ async function unpin(db, f, settings) {
     return true;
 }
 
+/** What restoring a full backup over the database does. since: from when changes are lost (text or an element). */
+function overwriteCallout(db, since) {
+    const noLog = db.recovery_model && db.recovery_model !== 'FULL';
+    return h(
+        'div.callout.err',
+        h('p', h('strong', `Every change made to ${db.name} `, since, ' disappears from the database.')),
+        h(
+            'ul',
+            putBackConsequences(db, {
+                what: 'restore',
+                to: 'backup',
+                extra: noLog ? [h('li', `${db.name} is in ${db.recovery_model} recovery, so changes made since its last full backup are not in any backup: they are lost for good.`)] : [],
+            }),
+            h('li', `If you might want to come back to how it is now, cancel and take a ${db.backup_only ? 'full' : 'pinned'} backup first (Backup menu).`),
+        ),
+    );
+}
+
 /** Put the database back to one pinned backup: nothing to choose, only to confirm. */
 function restorePinnedDialog(db, f) {
-    const noLog = db.recovery_model && db.recovery_model !== 'FULL';
     return formDialog({
         title: f.pin_name ? `Restore ${db.name} to “${f.pin_name}”?` : `Restore ${db.name} to this backup?`,
         fields: [
             h('p', `${db.name} goes back to exactly how it was when this backup was taken, `, timeTag(f.backup_finish), '.'),
-            h(
-                'div.callout.err',
-                h('p', h('strong', `Every change made to ${db.name} since then disappears from the database.`)),
-                h(
-                    'ul',
-                    putBackConsequences(db, {
-                        what: 'restore',
-                        to: 'backup',
-                        extra: noLog ? [h('li', `${db.name} is in ${db.recovery_model} recovery, so changes made since its last full backup are not in any backup: they are lost for good.`)] : [],
-                    }),
-                    h('li', 'If you might want to come back to how it is now, cancel and take a pinned backup first (Backup menu).'),
-                ),
-            ),
+            overwriteCallout(db, 'since then'),
             field(`Type ${db.name} to confirm`, confirmNameInput('confirm')),
         ],
         submitLabel: 'Restore',
         danger: true,
         onSubmit: (v) => post(`/api/databases/${db.id}/backups/${f.id}/restore`, { confirm: v.confirm }),
+    });
+}
+
+/**
+ * "Restore…" of a backups-only database: it has no point-in-time restore, so choose one of its
+ * full backups instead, and restore it as a copy or over the database.
+ */
+async function restoreFullDialog(db, servers) {
+    const files = await get(`/api/databases/${db.id}/restorable-fulls`);
+    const newest = files.find((f) => !f.problem);
+    if (!newest) {
+        toast(`${db.name} cannot be restored yet: it has no full backup on the backup share.`, 'err');
+        return null;
+    }
+    const label = (f) =>
+        [formatTime(f.backup_finish), formatBytes(f.size_bytes), f.pinned_at ? (f.pin_name ? `pinned: ${f.pin_name}` : 'pinned') : null, f.problem ? `an earlier database called ${db.name}` : null]
+            .filter(Boolean)
+            .join(' · ');
+    const select = h(
+        'select',
+        { name: 'file_id' },
+        files.map((f) => h('option', { value: f.id, selected: f === newest, disabled: !!f.problem }, label(f))),
+    );
+    const chosen = () => files.find((f) => f.id === Number(select.value));
+
+    // On its own server first: that is where someone would copy rows back from it.
+    const choices = restoreServerChoices(db, servers).filter((c) => c.server.health?.ok);
+    const usable = choices.filter((c) => !c.why);
+    const preferred = usable.find((c) => c.server.id === db.primary?.server_id) ?? usable[0];
+    const serverSelect = h(
+        'select',
+        { name: 'target_server_id' },
+        choices.map((c) => h('option', { value: c.server.id, selected: c === preferred, disabled: !!c.why }, c.why ? `${c.server.name} (${c.why})` : c.server.name)),
+    );
+    const nameInput = copyNameInput();
+    let nameEdited = false;
+    nameInput.addEventListener('input', () => {
+        nameEdited = true;
+    });
+    const copyGroup = h('fieldset.plain', field('Restore to', serverSelect), field('Name of the restored database', nameInput, 'Letters, digits, _ and -.'));
+    const since = h('span');
+    const overwriteGroup = h('fieldset.plain', { hidden: true, disabled: true }, overwriteCallout(db, since), field(`Type ${db.name} to confirm`, confirmNameInput('confirm')));
+    const modes = h(
+        'fieldset.choices',
+        h('legend', 'What to do'),
+        radio('mode', 'copy', 'Restore a fresh copy (existing database is unchanged)', true),
+        radio('mode', 'rollback', `Put ${db.name} itself back to this backup`),
+    );
+    const sync = () => {
+        const overwrite = modes.querySelector('input[value=rollback]').checked;
+        copyGroup.hidden = copyGroup.disabled = overwrite;
+        overwriteGroup.hidden = overwriteGroup.disabled = !overwrite;
+        since.replaceChildren('after ', timeTag(chosen().backup_finish));
+        if (!nameEdited) nameInput.value = copyName(db, new Date(chosen().backup_finish));
+    };
+    select.addEventListener('change', sync);
+    modes.addEventListener('change', sync);
+    sync();
+    return formDialog({
+        title: `Restore ${db.name}`,
+        fields: [field('Full backup to restore', select, `${db.name} exactly as it was when this backup was taken.`), modes, copyGroup, overwriteGroup],
+        submitLabel: 'Restore',
+        onSubmit: (v) => {
+            const url = `/api/databases/${db.id}/backups/${v.file_id}/restore`;
+            if (v.mode === 'rollback') return post(url, { mode: 'rollback', confirm: v.confirm });
+            if (!v.target_server_id) throw new Error('No server that can restore this backup is reachable right now');
+            return post(url, { mode: 'copy', target_server_id: Number(v.target_server_id), new_name: v.new_name });
+        },
     });
 }
 
@@ -1089,7 +1169,7 @@ async function pointInTimeDialog(db) {
         { name: 'target_server_id' },
         servers.map((s) => h('option', { value: s.id, selected: s === preferred }, `${s.name}${s.role === 'primary' ? ' (the primary)' : s.role === 'secondary' ? ' (a secondary)' : ''}`)),
     );
-    const nameInput = h('input', { type: 'text', name: 'new_name', required: true, maxlength: 100, pattern: '[A-Za-z0-9_][A-Za-z0-9_\\-]*', autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false' });
+    const nameInput = copyNameInput();
     let nameEdited = false;
     nameInput.addEventListener('input', () => {
         nameEdited = true;
@@ -1453,11 +1533,12 @@ export function databaseView(id) {
             ...[
             h('h1', db.label ?? db.name, db.backup_only ? [' ', backupOnlyTag(db)] : null),
             descriptionLine(db, load),
-            // Backups only: never shipped, and restored only from a pinned backup, so no Restore… and no Add secondary.
+            // Backups only: never shipped, so no Add secondary, and restored to a full backup, not to a point in time
+            // (a system database not at all).
             h(
                 'div.actions',
                 backupMenu(db),
-                db.backup_only ? null : dialogButton('Restore…', () => pointInTimeDialog(db)),
+                db.backup_only ? (db.system ? null : dialogButton('Restore…', () => restoreFullDialog(db, servers))) : dialogButton('Restore…', () => pointInTimeDialog(db)),
                 db.backup_only
                     ? null
                     : h(

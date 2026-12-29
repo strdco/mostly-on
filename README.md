@@ -457,6 +457,15 @@ The tail-log backup and the other backups from after the point in time stay on t
 
 ![Rolling Sales back to 14:03 at 14:30. The backups after 14:03, up to the tail-log backup at 14:30, become an old branch that stays on the share until retention deletes it but is no longer offered. Sales continues from 14:03 on a new, current branch, and its secondaries follow it.](docs/images/rollback-branches.png)
 
+### Databases that are only backed up
+
+A database managed as **backups only** (like one in SIMPLE recovery) has no points in time to choose from. Its **Restore…** button lists its FULL backups instead. Pick one (it doesn't have to be pinned), and choose what to do:
+
+- **Restore a fresh copy** (safe) restores the backup under a **new name**, on any registered server that isn't an older version of SQL Server. The original database is unchanged. As above, Mostly-On does not back up or manage the copy, so drop it when you are done.
+- **Put the database itself back** to exactly that backup (destructive). **Every change made since then disappears**, and everyone using the database is disconnected. To be able to come back to how it is now, take a FULL backup first.
+
+System databases can't be restored this way.
+
 ### Removing a server
 
 Click the **Remove** button on a server to stop managing it.
@@ -689,7 +698,7 @@ This is a mixed list of intentional design choices and possible future improveme
 - **Old undo files of readable secondaries stay behind.** A readable (STANDBY) copy needs an undo file (`.tuf`) in its standby folder, which is the server's data folder unless you set another one. Each time such a copy starts over (it is added, reinitialized or rolled back, or switched to readable), Mostly-On gives it a new undo file, `<database>.<date and time>.tuf`, and the previous one stays in the folder.
   - Why: SQL Server refuses to overwrite an undo file left behind by an earlier copy unless the login is a sysadmin (error 3441, "its standby file was inaccessible"), and nothing inside SQL Server can delete it.
   - The files are small. You can delete old ones by hand, but never the one the copy uses now: it is the one changed most recently, because it is rewritten at every restore. Deleting the file in use makes the next restore fail.
-- **Backups-only databases have no point-in-time restore.** Mostly-On only restores their [pinned backups](#pinned-backups), and never a system database. Restore anything else by hand from their `<database>@<server>` folder. Restoring master needs the SQL Server started in single-user mode; see Microsoft's documentation.
+- **Backups-only databases have no point-in-time restore.** Mostly-On only restores their [FULL backups](#databases-that-are-only-backed-up), and never a system database. Restore anything else by hand from their `<database>@<server>` folder. Restoring master needs the SQL Server started in single-user mode; see Microsoft's documentation.
 - **model usually gets LOG backups every 5 minutes.** On most editions model is in FULL recovery, so that new databases start in FULL recovery too. Its log backups are tiny; switch its LOG schedule off on its page if you don't want them. Don't switch model to SIMPLE recovery: new databases would start in SIMPLE.
 - **A log-shipped name is taken on every server.** A log-shipped database is one database on every server, so a database with the same name on another server cannot be managed, not even as backups only.
 - **A test restore's time is the restore's own, but not alone on the server.** Two test restores never overlap, but backups, log shipping restores and CHECKDB of other databases on that server can still slow it down.
