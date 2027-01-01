@@ -267,6 +267,7 @@ async function switchoverDialog(s, targets) {
         ],
         submitLabel: 'Fail over',
         danger: true,
+        enterSubmits: true,
         onSubmit: (v) => post(`/api/servers/${s.id}/switchover`, { to_server_id: Number(v.to_server_id), confirm: v.confirm }),
     });
 }

@@ -415,6 +415,7 @@ async function seedDialog(db) {
             overwrite,
         ],
         submitLabel: 'Add secondary',
+        enterSubmits: true,
         onOpen: ({ submit: button }) => {
             submit = button;
             submit.setAttribute('aria-describedby', statusId);
@@ -671,6 +672,7 @@ async function removeDialog(db, r) {
         ].filter((x) => x !== null),
         submitLabel: 'Remove secondary',
         danger: true,
+        enterSubmits: true,
         onSubmit: (v) => post(`/api/databases/${db.id}/replicas/${r.server_id}/remove`, { confirm: v.confirm, action: v.action ?? 'leave' }),
     });
     if (res?.outcome) toast(res.outcome, 'ok');
@@ -784,6 +786,7 @@ function reseedDialog(db, r) {
         ],
         submitLabel: 'Reinitialize',
         danger: true,
+        enterSubmits: true,
         onSubmit: (v) =>
             post(`/api/databases/${db.id}/replicas/${r.server_id}/reseed`, {
                 confirm: v.confirm,
@@ -803,6 +806,7 @@ function takeOfflineDialog(db, r) {
         ],
         submitLabel: 'Take offline',
         danger: true,
+        enterSubmits: true,
         onSubmit: (v) => post(`/api/databases/${db.id}/replicas/${r.server_id}/take-offline`, { confirm: v.confirm }),
     });
 }
@@ -939,6 +943,7 @@ function restorePinnedDialog(db, f) {
         ],
         submitLabel: 'Restore',
         danger: true,
+        enterSubmits: true,
         onSubmit: (v) => post(`/api/databases/${db.id}/backups/${f.id}/restore`, { confirm: v.confirm }),
     });
 }
@@ -1002,6 +1007,7 @@ async function restoreFullDialog(db, servers) {
         title: `Restore ${db.name}`,
         fields: [field('Full backup to restore', select, `${db.name} exactly as it was when this backup was taken.`), modes, copyGroup, overwriteGroup],
         submitLabel: 'Restore',
+        enterSubmits: true,
         onSubmit: (v) => {
             const url = `/api/databases/${db.id}/backups/${v.file_id}/restore`;
             if (v.mode === 'rollback') return post(url, { mode: 'rollback', confirm: v.confirm });
@@ -1237,6 +1243,7 @@ async function pointInTimeDialog(db) {
             rollbackGroup,
         ],
         submitLabel: 'Restore',
+        enterSubmits: true,
         onSubmit: (v) => {
             const d = chosen();
             if (!d) throw new Error('Choose the date and time to restore to');
@@ -1409,6 +1416,7 @@ export function stopManagingDialog(db) {
         ],
         submitLabel: 'Stop managing',
         danger: true,
+        enterSubmits: true,
         onSubmit: (v) => post(`/api/databases/${db.id}/unmanage`, { confirm: v.confirm }),
     });
 }
