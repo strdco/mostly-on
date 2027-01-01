@@ -154,14 +154,19 @@ function activeAlertsCallout(alerts) {
     );
 }
 
-/** What is running on a database, in words (the API reports internal lock names). */
-export function busyText(busy, replicas = []) {
-    const name = (id) => replicas.find((r) => String(r.server_id) === String(id))?.server_name ?? `server ${id}`;
+const EXCLUSIVE_TEXT = { failover: 'failover', rollback: 'rolling back to a point in time', restore: 'restoring a full backup' };
+
+/**
+ * What is running on a database d, in words (the API reports internal lock names).
+ * busy: which of d.busy to name.
+ */
+export function busyText(d, busy) {
+    const name = (id) => d.replicas.find((r) => String(r.server_id) === String(id))?.server_name ?? `server ${id}`;
     const words = {
         full: 'FULL backup',
         diff: 'DIFF backup',
         log: 'LOG backup',
-        exclusive: 'failover or reinitialization',
+        exclusive: EXCLUSIVE_TEXT[d.busy_with] ?? 'another operation',
         retention: 'removing old backup files',
     };
     return [...new Set(busy.map((k) => (k.startsWith('restore:') ? `restoring on ${name(k.slice(8))}` : words[k] || k)))].join(', ');
@@ -714,7 +719,7 @@ export function overviewView() {
                             return [
                                 x.help ? tipBadge(x.label, x.kind, x.help) : badge(x.label, x.kind),
                                 x.reasons.length ? h('ul.health-reasons', x.reasons.map((r) => h('li', r))) : null,
-                                other.length ? h('p.running', `Running: ${busyText(other, d.replicas)}`) : null,
+                                other.length ? h('p.running', `Running: ${busyText(d, other)}`) : null,
                             ];
                         },
                     },

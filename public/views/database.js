@@ -1643,7 +1643,7 @@ export function databaseView(id) {
                   )
                 : null,
             db.backup_only ? latestForeignLine(db) : null,
-            busyNow(db).length ? h('p', badge(`Running now: ${busyText(busyNow(db), db.replicas)}`)) : null,
+            busyNow(db).length ? h('p', badge(`Running now: ${busyText(db, busyNow(db))}`)) : null,
             ...(db.backup_only ? serverTable(db) : [h('h2', 'Replicas')]),
             db.backup_only ? null : dataTable({
                 caption: 'Replicas',

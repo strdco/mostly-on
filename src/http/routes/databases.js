@@ -14,7 +14,7 @@ import * as settings from '../../store/repos/settings.js';
 import { checkRetention, effectiveRetention, globalRetention } from '../../engine/retention-rules.js';
 import { startBackup, BACKUP_TYPES } from '../../engine/backup.js';
 import { validateSchedule } from '../../engine/schedule-math.js';
-import { holders } from '../../engine/locks.js';
+import { holders, exclusivePurpose } from '../../engine/locks.js';
 import { lagOf } from '../../engine/restore-loop.js';
 import { restoringNow } from '../../engine/restore.js';
 import { withNames } from './operations.js';
@@ -128,6 +128,7 @@ function summary(db) {
         schedules: schedules.list(db.id),
         foreignLogBackups: foreign.unacknowledged(db.id),
         busy: holders(db.id),
+        busy_with: exclusivePurpose(db.id), // what 'exclusive' in busy stands for: 'failover', 'rollback', 'restore' or null
         test_restore: testRestoreSummary(db),
         // own: this database's values (null = the global default); effective: what retention uses.
         retention: {

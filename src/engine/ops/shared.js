@@ -28,6 +28,12 @@ export function errText(err) {
     return err.number || err.code ? sqlErrorText(err) : err.message;
 }
 
+/** What an operation holds the exclusive lock for, as the pages name it (busyText in public/views/overview.js). */
+export function lockPurpose(op) {
+    if (op?.type === 'pitr_rollback') return op.params.fileId ? 'restore' : 'rollback';
+    return FAILOVERS.includes(op?.type) ? 'failover' : null;
+}
+
 /** The exclusive lock, shared by the steps of one run (and released before first_log). */
 export function lockHolder(db) {
     let release = null;
@@ -35,7 +41,7 @@ export function lockHolder(db) {
         async acquire(ctx) {
             if (release) return;
             ctx?.progress('Waiting for running backups and restores to finish');
-            release = await acquire(db.id, 'exclusive', { timeoutMs: LOCK_WAIT_MS });
+            release = await acquire(db.id, 'exclusive', { timeoutMs: LOCK_WAIT_MS, purpose: lockPurpose(ctx?.op) });
         },
         release() {
             release?.();

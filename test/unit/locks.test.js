@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { tryAcquire, acquire, conflicts, _reset, BusyError } from '../../src/engine/locks.js';
+import { tryAcquire, acquire, conflicts, exclusivePurpose, _reset, BusyError } from '../../src/engine/locks.js';
 
 beforeEach(() => _reset());
 
@@ -35,4 +35,19 @@ test('exclusive waits and times out', async () => {
     const ex = await acquire(1, 'exclusive', { timeoutMs: 2000 });
     assert.equal(tryAcquire(1, 'log'), null);
     ex();
+});
+
+test('the exclusive lock says what it is held for, until it is released', async () => {
+    const log = tryAcquire(1, 'log');
+    assert.equal(tryAcquire(1, 'exclusive', { purpose: 'failover' }), null);
+    assert.equal(exclusivePurpose(1), null, 'not taken: no purpose');
+    log();
+    const restore = await acquire(1, 'exclusive', { purpose: 'restore' });
+    assert.equal(exclusivePurpose(1), 'restore');
+    assert.equal(exclusivePurpose(2), null, 'other databases are independent');
+    restore();
+    assert.equal(exclusivePurpose(1), null);
+    const unnamed = tryAcquire(1, 'exclusive');
+    assert.equal(exclusivePurpose(1), null, 'a later holder does not inherit it');
+    unnamed();
 });
